@@ -28,6 +28,8 @@ hicma_add_driver(testing_dgemm_tlr testing_dgemm_tlr.c)
 target_compile_definitions(testing_dgemm_tlr PRIVATE HICMA_PARSEC_HAVE_TLR=1)
 hicma_add_driver(testing_climate_emulator testing_climate_emulator.c)
 hicma_add_driver(testing_dist_read testing_dist_read.c)
+hicma_add_driver(testing_lapack_tile testing_lapack_tile.c)
+hicma_add_driver(testing_matrix_sum testing_matrix_sum.c)
 
 # CBLAS micro-benchmark (no HiCMA)
 add_executable(testing_dgemm_cpu testing_dgemm.c)
@@ -86,6 +88,11 @@ endif()
 # scripts/test_CI.sh runs the same cases outside CTest. ----
 set(HICMA_TEST_LABELS hicma)
 function(hicma_add_test name nproc)
+    # testing_potrf refuses to run when the library is built with GENOMICS=1
+    list(GET ARGN 0 exe)
+    if(HICMA_PARSEC_GENOMICS AND "${exe}" STREQUAL "${P}")
+        return()
+    endif()
     set(labels hicma)
     set(launch)
     if(nproc GREATER 1)
@@ -99,7 +106,12 @@ function(hicma_add_test name nproc)
         list(APPEND labels gpu)
     endif()
     add_test(NAME ${name} COMMAND ${launch} ${ARGN})
-    set_tests_properties(${name} PROPERTIES TIMEOUT 900 LABELS "${labels}")
+    # Every case calls the BLAS from several PaRSEC worker threads at once.
+    # DPLASMA's dplasma_blas_threadsafety checks that the BLAS survives that;
+    # as a fixture, ctest runs it first (also with -L hicma) and skips these
+    # cases if it fails, instead of reporting wrong residuals everywhere.
+    set_tests_properties(${name} PROPERTIES TIMEOUT 900 LABELS "${labels}"
+                         FIXTURES_REQUIRED DPLASMA_BLAS_THREADSAFE)
 endfunction()
 
 set(P $<TARGET_FILE:testing_potrf_tlr>)
@@ -117,18 +129,23 @@ hicma_add_test(potrf_tlr_mp_adaptive   1 ${P} ${COMMON} --kind_of_cholesky 1 --b
 hicma_add_test(potrf_mp_dense_adaptive 1 ${P} ${COMMON} --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7)
 hicma_add_test(potrf_mp_dense_admem    1 ${P} ${COMMON} --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --adaptive_memory 1 --check_tol 1e-7)
 hicma_add_test(potrf_band_dp_sp        1 ${P} ${COMMON} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-6)
+hicma_add_test(potrf_band_dp_sp_sender 1 ${P} ${COMMON} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-6)
 hicma_add_test(potrf_runtime_decision  1 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_general    1 ${P} ${COMMON} --sparse 1)
 hicma_add_test(potrf_sparse_balance    1 ${P} ${COMMON} --sparse 2)
 hicma_add_test(trmm_fp64               1 ${T} --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 0)
 hicma_add_test(trmm_adaptive           1 ${T} --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
 hicma_add_test(trmm_adaptive_sr        1 ${T} --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 1 --fixedacc 1e-4 --enable_stochastic_rounding 1)
+hicma_add_test(lapack_tile_convert     1 $<TARGET_FILE:testing_lapack_tile>)
+hicma_add_test(matrix_sum              1 $<TARGET_FILE:testing_matrix_sum>)
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)
 hicma_add_test(trmm_adaptive_np2       2 ${T} --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
+hicma_add_test(lapack_tile_convert_np2 2 $<TARGET_FILE:testing_lapack_tile>)
+hicma_add_test(matrix_sum_np2          2 $<TARGET_FILE:testing_matrix_sum>)
 # the virus mesh shipped with stars-h
 set(HICMA_MESH ${PROJECT_SOURCE_DIR}/stars-h/SARS-CoV-2-meshes/singleviursdata/SortVirus10370.txt)
 if(EXISTS ${HICMA_MESH})
@@ -152,5 +169,12 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         # kinds 1 and 2 have CUDA bodies only
         hicma_add_test(gpu_tlr_mp        1 ${P} ${COMMON} --gpus 1 --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7)
         hicma_add_test(gpu_tlr_dp_band2  1 ${P} ${COMMON} --gpus 1 --kind_of_cholesky 2 --band_dense 2)
+        # kinds 3 and 4 with a half-precision band (GPU only), and kind 3 with
+        # the conversion done by the sender; residuals 8.5e-7 (HP band) and 5e-8
+        hicma_add_test(gpu_band_dp_sp_hp     1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5)
+        hicma_add_test(gpu_band_dp_sp_hp_sender 1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-5)
+        hicma_add_test(gpu_band_sp_hp        1 ${P} ${G} --kind_of_cholesky 4 --band_dense_sp 4 --check_tol 1e-5)
+        # FP16 accumulation (--tensor_gemm 0x10): residual 2.3e-5
+        hicma_add_test(gpu_band_hp_fp16acc   1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --tensor_gemm 0x10 --check_tol 1e-4)
     endif()
 endif()

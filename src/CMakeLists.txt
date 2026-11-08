@@ -90,6 +90,7 @@ set(JDF
     kernels/gemmex_TN_summa.jdf
     kernels/gemm_TN.jdf
     kernels/gemmex_TN.jdf
+    kernels/reorder_gemm.jdf
     
     # Utility JDF files
     kernels/rank_gather.jdf
@@ -114,14 +115,8 @@ set(JDF
     kernels/matrix_det.jdf
     
     # LAPACK to Tile conversion JDF files
-    kernels/Lapack_to_Tile.jdf
-    kernels/Tile_to_Lapack.jdf
-    kernels/Tile_to_Lapack_single.jdf
-    kernels/Lapack_to_Tile_Single.jdf
-    kernels/Tile_to_Lapack_sym.jdf
-    kernels/Tile_to_Lapack_sym_single.jdf
-    kernels/Tile_to_Lapack_int.jdf
-    kernels/Tile_to_Lapack_int8.jdf
+    kernels/lapack_tile_convert.jdf
+    kernels/matrix_sum.jdf
     
     # Other utility JDF files
     kernels/replicate_to_rows.jdf
@@ -242,6 +237,27 @@ target_link_libraries(hicma_parsec
     PUBLIC parsec dplasma hcore starsh
     ${_hicma_dep_scope} LAPACKE::LAPACKE ${_hicma_gpu_libs} ${MPI_C_LIBRARIES} ${MPI_CXX_LIBRARIES} stdc++)
 
+# Calls inside the library bind to its own functions. The library exports
+# generic names (parse_arguments, and from STARS-H diff, cube, Gaussian, ...);
+# without this, an application function of the same name replaces the one
+# HiCMA-X calls internally (hicma_parsec_init then ran the application's
+# parse_arguments and crashed). Functions only: data symbols such as
+# time_elapsed are shared with the application through the timing macros.
+if(BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckLinkerFlag)
+    check_linker_flag(C "LINKER:-Bsymbolic-functions" HICMA_HAVE_BSYMBOLIC_FUNCTIONS)
+    if(HICMA_HAVE_BSYMBOLIC_FUNCTIONS)
+        target_link_options(hicma_parsec PRIVATE "LINKER:-Bsymbolic-functions")
+    endif()
+endif()
+
+# Executables that link the library also link BLAS/LAPACKE directly (through
+# hcore's interface) and need its directory in their own run-time path; see
+# HICMA_BLAS_RUNTIME_DIRS in the top-level CMakeLists.txt
+foreach(_d IN LISTS HICMA_BLAS_RUNTIME_DIRS)
+    target_link_options(hicma_parsec INTERFACE "LINKER:-rpath,${_d}")
+endforeach()
+
 # Add dependencies for HIP device headers
 if(HICMA_PARSEC_HAVE_HIP)
     add_dependencies(hicma_parsec parsec)
@@ -267,4 +283,22 @@ target_compile_definitions(hicma_parsec
     PUBLIC
     $<$<BOOL:${HICMA_PARSEC_GENOMICS}>:GENOMICS=1>
 )
+
+# Version and source revision printed with the run parameters and in the R-LO
+# line; the revision is the one at configure time. Set on that one file only,
+# so a new revision recompiles nothing else.
+set(HICMA_PARSEC_REVISION "N/A")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty
+                    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+                    OUTPUT_VARIABLE _hicma_rev OUTPUT_STRIP_TRAILING_WHITESPACE
+                    RESULT_VARIABLE _hicma_rev_rc ERROR_QUIET)
+    if(_hicma_rev_rc EQUAL 0 AND _hicma_rev)
+        set(HICMA_PARSEC_REVISION "${_hicma_rev}")
+    endif()
+endif()
+set_property(SOURCE core/hicma_parsec_internal.c APPEND PROPERTY COMPILE_DEFINITIONS
+    "HICMA_PARSEC_VERSION_STRING=\"${HICMA_PARSEC_VERSION}\""
+    "HICMA_PARSEC_REVISION=\"${HICMA_PARSEC_REVISION}\"")
 

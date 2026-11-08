@@ -94,10 +94,6 @@ hicma_parsec_trmm_New( dplasma_enum_t side,  dplasma_enum_t uplo,
     /* Find and initialize available GPU devices */
     hicma_parsec_find_cuda_devices(&dev_index, &nb);
 
-#if !GPU_BUFFER_ONCE
-    /* Allocate GPU workspace buffers if not already allocated */
-    gpu_temporay_buffer_init(data, params, A->mb, A->nb, 0, 0);
-#endif
 #endif
 
     parsec_trmm_mp_LLN_taskpool_t *parsec_trmm = parsec_trmm_mp_LLN_new(
@@ -204,10 +200,6 @@ hicma_parsec_trmm_Destruct( parsec_taskpool_t *tp )
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     /* Clean up GPU resources if devices were used */
     if( otrmm->_g_nb_cuda_devices > 0 ) {
-#if !GPU_BUFFER_ONCE
-        /* Free GPU workspace memory if not managed globally */
-        workspace_memory_free( otrmm->_g_ws_gpu );
-#endif
 
         /* Free GPU device index array */
         if( NULL != otrmm->_g_cuda_device_index )
@@ -219,9 +211,9 @@ hicma_parsec_trmm_Destruct( parsec_taskpool_t *tp )
     parsec_del2arena( &otrmm->arenas_datatypes[PARSEC_trmm_mp_LLN_FULL_SP_ADT_IDX] );
     parsec_del2arena( &otrmm->arenas_datatypes[PARSEC_trmm_mp_LLN_FULL_HP_ADT_IDX] );
 
-    parsec_private_memory_fini( otrmm->_g_p_work_full_dp );
-    parsec_private_memory_fini( otrmm->_g_p_work_full_sp );
-    parsec_private_memory_fini( otrmm->_g_p_work_full_hp );
+    hicma_parsec_memory_pool_fini( otrmm->_g_p_work_full_dp );
+    hicma_parsec_memory_pool_fini( otrmm->_g_p_work_full_sp );
+    hicma_parsec_memory_pool_fini( otrmm->_g_p_work_full_hp );
     free( otrmm->_g_p_work_full_dp );
     free( otrmm->_g_p_work_full_sp );
     free( otrmm->_g_p_work_full_hp );

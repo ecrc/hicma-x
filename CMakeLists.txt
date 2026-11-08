@@ -46,7 +46,7 @@ option(ON_FUGAKU "Running on Fugaku Supercomputer (default OFF)" OFF)
 option(ENABLE_SANITIZER "Enable AddressSanitizer (default OFF)" OFF)
 option(ENABLE_CUTLASS "Enable CUTLASS (default OFF)" OFF)
 option(GIT_SUBMODULE "Check submodules during build (default ON)" ON)
-option(HICMA_PARSEC_GENOMICS "Build the genomics drivers (kernel ridge regression) and compile the library with GENOMICS=1; needs CUDA or HIP (default OFF)" OFF)
+option(HICMA_PARSEC_GENOMICS "Build the genomics drivers (kernel ridge regression) and compile the library with GENOMICS=1; needs CUDA (default OFF)" OFF)
 
 # C standard configuration
 if(SUPPORT_C11)
@@ -71,10 +71,20 @@ if(HICMA_PARSEC_HAVE_CUDA)
     set(DPLASMA_GPU_WITH_HIP OFF)
     set(PARSEC_HAVE_HIP OFF)
     set(PARSEC_GPU_WITH_HIP OFF)
+    # CUDA architectures: CMAKE_CUDA_ARCHITECTURES or CUDAARCHS if given, else
+    # 70 80 90 90a (CUDA 13 dropped sm_70). Decided before enable_language(),
+    # which otherwise caches the compiler's default (sm_52 with CUDA 12).
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+        set(_hicma_default_cuda_archs TRUE)
+    endif()
     enable_language(CUDA)
-    # Set CUDA architectures - can be overridden by user
-    if(NOT CMAKE_CUDA_ARCHITECTURES)
-        set(CMAKE_CUDA_ARCHITECTURES 70 80 90 90a)
+    if(_hicma_default_cuda_archs)
+        set(_archs 80 90 90a)
+        if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13)
+            list(PREPEND _archs 70)
+        endif()
+        set(CMAKE_CUDA_ARCHITECTURES ${_archs} CACHE STRING "CUDA architectures to build for" FORCE)
+        unset(_archs)
     endif()
     message(STATUS "CUDA support enabled")
 
@@ -104,8 +114,8 @@ if(HICMA_PARSEC_HAVE_HIP)
     message(STATUS "HIP support enabled")
 endif(HICMA_PARSEC_HAVE_HIP)
 
-if(HICMA_PARSEC_GENOMICS AND NOT (HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP))
-    message(FATAL_ERROR "HICMA_PARSEC_GENOMICS needs HICMA_PARSEC_HAVE_CUDA or HICMA_PARSEC_HAVE_HIP: the genomics GEMM kernels have GPU bodies only")
+if(HICMA_PARSEC_GENOMICS AND NOT HICMA_PARSEC_HAVE_CUDA)
+    message(FATAL_ERROR "HICMA_PARSEC_GENOMICS needs HICMA_PARSEC_HAVE_CUDA: the genomics GEMM kernels (isyrk_LT, gemmex_TN*) have CUDA bodies only and their wrappers use CUDA devices only")
 endif()
 
 # Fugaku-specific configuration
@@ -177,6 +187,14 @@ if(_restore_pe_env)
     set(ENV{PE_ENV} "${_saved_pe_env}")
 endif()
 
+# PaRSEC installs its Fortran module directory whenever a Fortran compiler
+# works, but only creates it when the compiler passes CMake's F90 check. Flang
+# from ROCm (PrgEnv-amd on Frontier) fails that check, so `cmake --install`
+# stopped at the missing directory. Create it so the install has nothing to copy.
+if(DEFINED PARSEC_BINARY_DIR AND NOT CMAKE_Fortran_COMPILER_SUPPORTS_F90)
+    file(MAKE_DIRECTORY ${PARSEC_BINARY_DIR}/parsec/include/fortran)
+endif()
+
 add_subdirectory(stars-h)
 add_subdirectory(hcore)
 
@@ -203,6 +221,51 @@ foreach(_prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
     endif()
 endforeach()
 unset(_starsh_libs)
+
+# Record the directories of the BLAS/LAPACKE libraries in the run-time path of
+# the built and installed binaries. CMake leaves out a directory it treats as
+# implicit, which includes every LIBRARY_PATH entry: with an MKL module that
+# sets LIBRARY_PATH but not LD_LIBRARY_PATH, every driver and test of a fresh
+# build failed to start ("libmkl_gf_lp64.so.2: cannot open shared object
+# file"). System directories are left out so LD_LIBRARY_PATH keeps working.
+set(HICMA_BLAS_RUNTIME_DIRS)
+foreach(_t LAPACKE::LAPACKE LAPACKE::LAPACK LAPACKE::CBLAS LAPACKE::BLAS)
+    if(NOT TARGET ${_t})
+        continue()
+    endif()
+    set(_items)
+    get_target_property(_type ${_t} TYPE)
+    if(NOT _type STREQUAL "INTERFACE_LIBRARY")
+        get_target_property(_loc ${_t} IMPORTED_LOCATION)
+        list(APPEND _items ${_loc})
+    endif()
+    get_target_property(_ill ${_t} INTERFACE_LINK_LIBRARIES)
+    list(APPEND _items ${_ill})
+    foreach(_lib IN LISTS _items)
+        if(_lib AND IS_ABSOLUTE "${_lib}" AND EXISTS "${_lib}")
+            get_filename_component(_dir "${_lib}" DIRECTORY)
+            if(NOT _dir MATCHES "^/(usr/|lib)")
+                list(APPEND HICMA_BLAS_RUNTIME_DIRS "${_dir}")
+            endif()
+        endif()
+    endforeach()
+endforeach()
+if(HICMA_BLAS_RUNTIME_DIRS)
+    list(REMOVE_DUPLICATES HICMA_BLAS_RUNTIME_DIRS)
+    message(STATUS "BLAS/LAPACKE run-time path: ${HICMA_BLAS_RUNTIME_DIRS}")
+    list(APPEND CMAKE_BUILD_RPATH ${HICMA_BLAS_RUNTIME_DIRS})
+    # targets created above, in the submodules, that load BLAS themselves
+    set_property(TARGET hcore dplasma APPEND PROPERTY BUILD_RPATH ${HICMA_BLAS_RUNTIME_DIRS})
+    set_property(TARGET hcore dplasma APPEND PROPERTY INSTALL_RPATH ${HICMA_BLAS_RUNTIME_DIRS})
+    # DPLASMA's BLAS thread-safety test, the CTest fixture of every HiCMA case
+    if(TARGET testing_blas_threadsafety)
+        set_property(TARGET testing_blas_threadsafety APPEND PROPERTY BUILD_RPATH ${HICMA_BLAS_RUNTIME_DIRS})
+    endif()
+endif()
+unset(_items)
+unset(_loc)
+unset(_ill)
+unset(_type)
 
 # Configure HCORE from submodule
 # HCORE is now built as part of the project via submodule
@@ -406,7 +469,7 @@ message(STATUS "==========================================")
 # "libdplasma.so.2: cannot open shared object file"). Set here, after the
 # submodules, so that it applies to hicma_parsec and the drivers only; PaRSEC
 # and HCORE set their own.
-set(CMAKE_INSTALL_RPATH "$ORIGIN;$ORIGIN/../${CMAKE_INSTALL_LIBDIR};${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}")
+set(CMAKE_INSTALL_RPATH "$ORIGIN;$ORIGIN/../${CMAKE_INSTALL_LIBDIR};${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR};${HICMA_BLAS_RUNTIME_DIRS}")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
 add_subdirectory(src)

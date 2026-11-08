@@ -12,6 +12,18 @@
 #include "hicma_kernel_time.h"
 #include "potrf_L_dense_mp_gpu_fp8_adaptive.h"
 
+/* Compile-time alternatives (-DNAME=value):
+ * CALL_HCORE_DSYRK  1: low-rank SYRK update T -= U (V^T V) U^T with HCORE_dsyrk;
+ *                   0: with three GEMMs (needs the mbr and rr work pools).
+ * ACC_DP            1: in runtime-decision mode an FP64 CPU GEMM leaves C in
+ *                   FP64; 0: C's precision is decided again from its norm. */
+#ifndef CALL_HCORE_DSYRK
+#define CALL_HCORE_DSYRK 1
+#endif
+#ifndef ACC_DP
+#define ACC_DP 1
+#endif
+
 /* Count conversions per worker/stream; slot 0 is reduced after execution. */
 void hicma_parsec_count_datatype_conversion(hicma_parsec_params_t *params_tlr,
                                             int counter_id)
@@ -1194,9 +1206,8 @@ void hicma_parsec_core_syrk_cpu( parsec_tiled_matrix_t* descA,
             Av = (void *)A_d + descA->mb * rank * sizeof(double);
         }
 
-#define call_hcore_dsyrk 1
 
-#if call_hcore_dsyrk
+#if CALL_HCORE_DSYRK
         void *p_elem_work = parsec_private_memory_pop( p_work );
         flop_counter flops;
         HCORE_dsyrk(PlasmaLower, PlasmaNoTrans,
@@ -1339,9 +1350,8 @@ void hicma_parsec_core_syrk_runtime_decision_cpu( parsec_tiled_matrix_t* descA,
             Av = (void *)A_d + descA->mb * rank * sizeof(double);
         }
 
-#define call_hcore_dsyrk 1
 
-#if call_hcore_dsyrk
+#if CALL_HCORE_DSYRK
         void *p_elem_work = parsec_private_memory_pop( p_work );
         flop_counter flops;
         HCORE_dsyrk(PlasmaLower, PlasmaNoTrans,
@@ -1744,7 +1754,6 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
     if(DEBUG_INFO) printf("GEMM_CPU (%d, %d, %d) : %d %d %d : C_DENSE, A_DENSE, B_DENSE\n",
             m, n, k, params_tlr->decisions[n*descA->lmt+m], params_tlr->decisions[k*descA->lmt+m], params_tlr->decisions[k*descA->lmt+n]);
 
-#define ACC_DP 1
 
     /* If dgemm */
     if( DENSE_DP == new_decision ) {
@@ -3626,17 +3635,6 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
             HICMA_GPU_TIME_RETURN;
         }
 
-#if 0
-        /* First local GEMM convert C from single to half */
-        if( 0 == k ) {
-            /* Convert datatype */
-            float2half_GPU( descA->mb, descA->nb, C, descA->mb, C_h, descA->mb, cuda_stream->cuda_stream );
-
-            /* Copy C_h to C */
-            memcpy_half_GPU( descA->mb, descA->nb, C_h, C, cuda_stream->cuda_stream );
-        }
-#endif
-
         cublasLtHandle_t lightHandle = stream_found->lightHandle; 
         cublasLtMatmulDesc_t matmulDesc = stream_found->matmulDesc_scaled;
         cublasLtMatrixLayout_t Adesc = stream_found->Adesc;
@@ -3665,17 +3663,6 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         }
 
         //printf("FP8_GEMM %d %d %d\n", m, n, k);
-
-#if 0
-        /* After last local GEMM convert C from half to single */
-        if( n-1 == k ) {
-            /* Convert datatype */
-            half2float_GPU( descA->mb, descA->nb, C, descA->mb, C_s, descA->mb, cuda_stream->cuda_stream );
-
-            /* Copy C_s to C */
-            memcpy_float_GPU( descA->mb, descA->nb, C_s, C, cuda_stream->cuda_stream );
-        }
-#endif
 
 #endif // HAVE_FP8
     }
@@ -4133,7 +4120,6 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         params_tlr->decisions_gemm_last[idx_C] = new_decision;
     }
 
-#if 1
     /* After the last GEMM that writes C, optionally store C in SP.
      * handle_cublas is HOST pointer mode (synchronous nrm2 result).
      * handle_cublas_deviceptr cannot write into a host stack address. */
@@ -4156,9 +4142,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             params_tlr->decisions[idx_C] = DENSE_SP;
         }
     }
-#endif
 
 }
+
 
 
 /**
@@ -4357,23 +4343,23 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         /* tmp_mbr = trans(Av) * trans(B) */
         float alpha = 1.0f;
         float beta = 0.0f;
-
+        const int compute16 = 0 != (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16);
+        char alphah[16], betah[16];
         status = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_T,
                 (int64_t)Arank, (int64_t)descA->mb, (int64_t)descA->mb,
-                &alpha, Av,          CUDA_R_16F, (int64_t)descA->mb,
+                HICMA_GEMM_SCALAR(compute16, alpha, alphah), Av, CUDA_R_16F, (int64_t)descA->mb,
                         B_use,       CUDA_R_16F, (int64_t)descA->mb,
-                &beta,  buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
+                HICMA_GEMM_SCALAR(compute16, beta, betah), buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
                 (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         /* C = C - Au * tmp_mbr */
         alpha = -1.0f;
         beta = 1.0f;
-
         status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N,
                 (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Arank,
-                &alpha, Au,          CUDA_R_16F, (int64_t)descA->mb,
+                HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au, CUDA_R_16F, (int64_t)descA->mb,
                         buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                &beta,  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
+                HICMA_GEMM_SCALAR(compute16, beta, betah), C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
                 (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         /* After last local GEMM convert C from half to single */
@@ -4657,11 +4643,13 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         /* tmp_rr = trans(Av) * Bv */
         float alpha = 1.0f;
         float beta = 0.0f;
+        const int compute16 = 0 != (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16);
+        char alphah[16], betah[16];
         status = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N,
                 (int64_t)Arank, (int64_t)Brank, (int64_t)descA->mb,
-                &alpha, Av,          CUDA_R_16F, (int64_t)descA->mb,
+                HICMA_GEMM_SCALAR(compute16, alpha, alphah), Av,          CUDA_R_16F, (int64_t)descA->mb,
                         Bv,          CUDA_R_16F, (int64_t)descA->mb,
-                &beta,  buffer_rr,   CUDA_R_16F, (int64_t)Arank,
+                HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_rr,   CUDA_R_16F, (int64_t)Arank,
                 (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         if( Arank > Brank ) {
@@ -4670,9 +4658,9 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             beta = 0.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N,
                     (int64_t)descA->mb, (int64_t)Brank, (int64_t)Arank,
-                    &alpha, Au,          CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au,          CUDA_R_16F, (int64_t)descA->mb,
                             buffer_rr,   CUDA_R_16F, (int64_t)Arank,
-                    &beta,  buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
                     (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
             /* C = C - tmp_mbr * trans(Bu) */
@@ -4680,9 +4668,9 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             beta = 1.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
                     (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Brank,
-                    &alpha, buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, alpha, alphah), buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
                             Bu,          CUDA_R_16F, (int64_t)descA->mb,
-                    &beta,  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
                     (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         } else {
@@ -4691,9 +4679,9 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             beta = 0.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
                     (int64_t)Arank, (int64_t)descA->mb, (int64_t)Brank,
-                    &alpha, buffer_rr,   CUDA_R_16F, (int64_t)Arank,
+                    HICMA_GEMM_SCALAR(compute16, alpha, alphah), buffer_rr,   CUDA_R_16F, (int64_t)Arank,
                             Bu,          CUDA_R_16F, (int64_t)descA->mb,
-                    &beta,  buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
                     (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
             /* C = C - Au * tmp_mbr */
@@ -4701,9 +4689,9 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             beta = 1.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N,
                     (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Arank,
-                    &alpha, Au,          CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au,          CUDA_R_16F, (int64_t)descA->mb,
                             buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                    &beta,  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
                     (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
         }
 

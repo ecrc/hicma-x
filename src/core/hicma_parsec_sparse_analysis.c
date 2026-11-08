@@ -13,13 +13,17 @@
 /* Configuration flags for sparse matrix analysis */
 
 /* Whether to use OpenMP for parallelization when matrix is very large */
+#ifndef USE_OPENMP
 #define USE_OPENMP 0
+#endif
 #if USE_OPENMP
 #include <omp.h>
 #endif
 
 /* If allocate memory in local_gemm dynamically (1) or statically (0) */
+#ifndef DYNAMIC_MEMORY_ALLOCATION
 #define DYNAMIC_MEMORY_ALLOCATION 1
+#endif
 
 /* Define the number of integers allocated for each tile index array
  * First allocation: max(tile_n_index/INT_EACH_TIME_PER_TILE, INT_EACH_TIME_PER_TILE)
@@ -27,10 +31,14 @@
 #define INT_EACH_TIME_PER_TILE 10
 
 /* Print analyzed results for debugging (1) or not (0) */
+#ifndef PRINT_ANALYSED_RESULT
 #define PRINT_ANALYSED_RESULT 0
+#endif
 
 /* Print redefined distribution for debugging (1) or not (0) */ 
+#ifndef PRINT_REDEFINED_DISTRIBUTION
 #define PRINT_REDEFINED_DISTRIBUTION 0
+#endif
 
 /* Set the number of threads used for analysis based on matrix size */
 #define NUM_THREADS_ANALYSIS ((NT-k)/10000)
@@ -664,16 +672,14 @@ int hicma_parsec_sparse_dist_calculate( parsec_tiled_matrix_t *A,
         memset(count, 0, P*sizeof(int));
         int current = 0;
 
-        /* It should be limit or limit+1 if index < left */
-        int limit, left;
-
-        if( analysis->trsm[k][0] == k + 1 ) {
-            limit = (analysis->trsm_num[k]-1) / P;
-            left = (analysis->trsm_num[k]-1) % P;
-        } else {
-            limit = analysis->trsm_num[k] / P;
-            left = analysis->trsm_num[k] % P;
-        }
+        /* It should be limit or limit+1 if index < left. The quotas cover the
+         * tiles placed below, those outside band_size_dist; subtracting only
+         * tile k+1 assumed band_size_dist >= 2, and with 0 or 1 the search
+         * below ran past count[P-1] and corrupted the heap */
+        int placed = 0;
+        for( int m = 0; m < analysis->trsm_num[k]; m++ )
+            if( analysis->trsm[k][m] - k >= band_size_dist ) placed++;
+        int limit = placed / P, left = placed % P;
 
         for( int m = 0; m < analysis->trsm_num[k]; m++) {
             /* Real tile row index */
@@ -699,8 +705,10 @@ int hicma_parsec_sparse_dist_calculate( parsec_tiled_matrix_t *A,
                             || (current >= left && count[current] >= limit) )
                         current++;
 
-                    if( current >= P )
-                        fprintf(stderr, "Wrong : %d !!!\n", current);
+                    if( current >= P ) {
+                        fprintf(stderr, "WORKLOAD_BALANCE 4: no process left for tile (%d, %d)\n", m_index, k);
+                        exit(1);
+                    }
 
                     count[current]++;
                     local_p = current;
@@ -719,8 +727,10 @@ int hicma_parsec_sparse_dist_calculate( parsec_tiled_matrix_t *A,
                             || (current >= left && count[current] >= limit) )
                         current++;
 
-                    if( current >= P )
-                        fprintf(stderr, "Wrong : %d !!!\n", current);
+                    if( current >= P ) {
+                        fprintf(stderr, "WORKLOAD_BALANCE 4: no process left for tile (%d, %d)\n", m_index, k);
+                        exit(1);
+                    }
 
                     count[current]++;
                     local_p = current;

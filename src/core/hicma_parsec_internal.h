@@ -37,8 +37,12 @@
 /* ============================================================================
  * Feature test macros for additional functions
  * ============================================================================ */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE        /**< Enable GNU extensions for enhanced functionality */
+#endif
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L  /**< Enable POSIX.1-2008 features for modern system calls */
+#endif
 
 /* ============================================================================
  * System includes
@@ -76,6 +80,23 @@ typedef unsigned int uint;  /**< Unsigned integer type for compatibility */
 #include <parsec/execution_stream.h>
 #include <parsec/utils/mca_param.h>
 #include <parsec/private_mempool.h>
+
+/**
+ * parsec_private_memory_fini destructs the pooled items without freeing their
+ * storage (parsec_lifo_item_alloc PARSEC_OBJ_CONSTRUCTs them, and releasing a
+ * constructed object does not free it), so every workspace a pool ever handed
+ * out leaked when its taskpool was destroyed: about 170 MB per kind-2
+ * factorization at N=2700 on 36 threads, again at every call. Use this instead.
+ */
+static inline void hicma_parsec_memory_pool_fini(parsec_memory_pool_t *pool)
+{
+    parsec_list_item_t *item;
+    while( NULL != (item = parsec_lifo_pop(&pool->lifo)) ) {
+        PARSEC_OBJ_DESTRUCT(item);
+        parsec_lifo_item_storage_free(item);
+    }
+    parsec_private_memory_fini(pool);
+}
 #include <parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic_band.h>
 #include <dplasma.h>
 #include "hicma_parsec_timing.h"
@@ -155,60 +176,34 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
  * Feature flags and configuration
  * ============================================================================ */
 
-/* Datatypes - Unique identifiers for different numeric precision types */
-/* 64-bit types */
-#define HICMA_PARSEC_FP64      1   /**< 64-bit double precision floating point */
-#define HICMA_PARSEC_INT64     2   /**< 64-bit signed integer */
-
-/* 32-bit types */
-#define HICMA_PARSEC_FP32      3   /**< 32-bit single precision floating point */
-#define HICMA_PARSEC_INT32     4   /**< 32-bit signed integer */
-#define HICMA_PARSEC_UINT32    5   /**< 32-bit unsigned integer */
-
-/* 16-bit types */
-#define HICMA_PARSEC_FP16      6   /**< 16-bit half precision floating point */
-#define HICMA_PARSEC_BF16      7   /**< 16-bit bfloat16 floating point format */
-#define HICMA_PARSEC_INT16     8   /**< 16-bit signed integer */
-#define HICMA_PARSEC_UINT16    9   /**< 16-bit unsigned integer */
-
-/* 8-bit types */
-#define HICMA_PARSEC_FP8_E4M3  10  /**< 8-bit floating point (4 exponent, 3 mantissa bits) */
-#define HICMA_PARSEC_FP8_E5M2  11  /**< 8-bit floating point (5 exponent, 2 mantissa bits) */
-#define HICMA_PARSEC_INT8      12  /**< 8-bit signed integer */
-#define HICMA_PARSEC_UINT8     13  /**< 8-bit unsigned integer */
-
-/* 4-bit types */
-#define HICMA_PARSEC_INT4      14  /**< 4-bit signed integer */
-#define HICMA_PARSEC_UINT4     15  /**< 4-bit unsigned integer */
-
-/* 1-bit type */
-#define HICMA_PARSEC_ONE_BIT   16  /**< Single bit data type */ 
-
-/* Tile Formats */
-#define HICMA_PARSEC_DENSE      1  
-#define HICMA_PARSEC_LOW_RANK   2
-#define HICMA_PARSEC_SPARSE     3
-
 /* Application-specific flags - control specialized computation modes */
+#ifndef FOR_CLIMATE_EMULATOR
 #define FOR_CLIMATE_EMULATOR    0  /**< Enable climate emulator mode for atmospheric modeling */
+#endif
 #ifndef GENOMICS
 #define GENOMICS                    0  /**< Genomics mode (kernel ridge regression); set by -DHICMA_PARSEC_GENOMICS=ON */
 #endif
+#ifndef GENOMICS_ALLOCATE_SP
 #define GENOMICS_ALLOCATE_SP    0  /**< Allocate in single precision for genomics (memory optimization) */
+#endif
+#ifndef GENOMICS_ALLOCATE_INT
 #define GENOMICS_ALLOCATE_INT   0  /**< Use integer allocation for genomics (genotype data) */
-#define CHOLESKY_CPU_ONLY       0  /**< Force CPU-only Cholesky decomposition (disable GPU) */
+#endif
+#ifndef GEMM_SUMMA
 #define GEMM_SUMMA              0  /**< Enable SUMMA GEMM algorithm for matrix multiplication */
+#endif
+#ifndef DISTFILE
 #define DISTFILE                0  /**< Enable distributed file I/O for large datasets */
+#endif
+#ifndef SINGLEFILE
 #define SINGLEFILE              0  /**< Enable single file I/O for simplified data handling */
-#define DATATYPE                double  /**< Double precision for general applications */
-#define DATATYPE_USE            HICMA_PARSEC_FP64 
+#endif
+#define DATATYPE                double  /**< Element type of the genomics/distributed-allocation tiles */
 
 /* Data type selection - choose precision based on application */
 #if GENOMICS
 #undef DATATYPE
-#undef DATATYPE_USE 
 #define DATATYPE                float   /**< Single precision for genomics applications */
-#define DATATYPE_USE            HICMA_PARSEC_FP32 
 #endif
 
 /* ============================================================================
@@ -262,11 +257,21 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
 /* ============================================================================
  * Feature enablement flags
  * ============================================================================ */
+#ifndef ENABLE_TF16_A16_B16_C16_OP16
 #define ENABLE_TF16_A16_B16_C16_OP16   0  /**< Enable TF16 A16 B16 C16 OP16 (tensor core operations) */
+#endif
+#ifndef HAVE_HP
 #define HAVE_HP                        1  /**< Enable half precision support (FP16) */
+#endif
+#ifndef DEBUG_INFO
 #define DEBUG_INFO                     0  /**< Enable debug information and verbose output */
+#endif
+#ifndef ENABLE_PROFILING
 #define ENABLE_PROFILING               0  /**< Enable GPU profiling and performance monitoring */
+#endif
+#ifndef GENERATE_RANDOM_DATA
 #define GENERATE_RANDOM_DATA           0  /**< Generate random data for testing */
+#endif
 
 /* Conditional feature flags - enable features based on available hardware */
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
@@ -304,28 +309,12 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
  * Utility macros
  * ============================================================================ */
 
-/* String conversion macros - convert macro values to strings */
-#define xstr(a) str(a)  /**< Expand macro then convert to string */
-#define str(a) #a       /**< Convert macro argument to string literal */
 
 /* ============================================================================
  * Debug and timing print macros
  * ============================================================================ */
 
-/* Synchronized time printing macro - print timing information from rank 0 */
-#undef SYNC_TIME_PRINT
-#define SYNC_TIME_PRINT(rank, print) do {                          \
-        SYNC_TIME_STOP();                                           \
-        if(0 == rank) {                                             \
-            printf("[****] TIME(s) %12.5f : ", sync_time_elapsed);  \
-            printf print;                                           \
-            fflush(stdout);                                         \
-            fflush(stderr);                                         \
-        }                                                           \
-  } while(0)  /**< Print synchronized timing information with custom message */
-
 /* Verbose printing macro - print debug information when verbose mode is enabled */
-#undef VERBOSE_PRINT
 #define VERBOSE_PRINT(rank, verbose, print) do {                               \
         if(0 == rank && verbose) {                                             \
             printf print;                                           \
@@ -358,11 +347,6 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define SENDER_CONVERT   1  /**< Sender converts data (reduce receiver overhead) */
 #define ADAPTIVE_CONVERT 2  /**< Adaptive conversion strategy (dynamic selection) */
 
-/* Sparse matrix handling modes - control sparse matrix processing */
-#define NOT_SPARSE     0  /**< Not sparse (dense matrix processing) */
-#define SPARSE_NORMAL  1  /**< Normal sparse mode (standard sparse algorithms) */
-#define SPARSE_BALANCE 2  /**< Balanced sparse mode (workload-balanced sparse algorithms) */
-
 /* Cholesky decomposition variants - different algorithm implementations */
 #define DENSE_TLR_MP          1  /**< Dense TLR mixed precision (dense band + low-rank off-band) */
 #define DENSE_TLR_DP          2  /**< Dense TLR double precision (full double precision) */
@@ -376,8 +360,15 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define DENSE_MP_GPU_FP8_ADAPTIVE   10  /**< Dense mixed precision GPU FP8 single (FP8 + SP on GPU) */
 
 /* TLR boundary conditions - control off-band computation */
+#ifndef TLR_BOUND_WITHOUT_OFFBAND_GEMM
 #define TLR_BOUND_WITHOUT_OFFBAND_GEMM      0  /**< Skip off-band GEMM operations */
+#endif
+#ifndef TLR_BOUND_WITHOUT_OFFBAND_GEMM_TRSM
 #define TLR_BOUND_WITHOUT_OFFBAND_GEMM_TRSM 0  /**< Skip off-band GEMM and TRSM operations */
+#endif
+#if TLR_BOUND_WITHOUT_OFFBAND_GEMM || TLR_BOUND_WITHOUT_OFFBAND_GEMM_TRSM
+#warning "TLR_BOUND_WITHOUT_OFFBAND_*: off-band updates are skipped to measure a performance bound; results are wrong"
+#endif
 
 /* Analysis data type - data type for matrix analysis operations */
 #define DATATYPE_ANALYSIS uint16_t  /**< 16-bit unsigned integer for matrix analysis */
@@ -390,7 +381,9 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
  * ============================================================================ */
 
 /* Rank statistics - control rank information output */
+#ifndef PRINT_RANK
 #define PRINT_RANK 0  /**< Enable rank statistics printing (debugging) */
+#endif
 
 /* Rank mapping configuration - rank analysis parameters */
 #define RANK_MAP_BUFF 4  /**< Buffer size for rank mapping operations */
@@ -408,30 +401,29 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
  * Memory and performance configuration
  * ============================================================================ */
 
+#ifndef BAND_MEMORY_CONTIGUOUS
 #define BAND_MEMORY_CONTIGUOUS 0  /**< Use contiguous memory for band (memory layout optimization) */
-#define THRESHOLD_MEMORY_PER_NODE INT_MAX  /**< Memory threshold per node (unlimited) */
+#endif
+#ifndef WORKLOAD_BALANCE
 #define WORKLOAD_BALANCE 1  /**< Workload balancing strategy (enable load balancing) */
+#endif
 #define FREE_BAND_MEMORY    0  /**< Free band memory flag (keep band memory allocated) */
 #define FREE_OFFBAND_MEMORY 1  /**< Free off-band memory flag (free off-band memory) */
-#define PERFORMANCE_BAND_BOUND 0  /**< Performance testing band bound (disable performance bounds) */
 #define PORTION_NORM 1  /**< Portion of band for global norm calculation (full band) */
 
 /* ============================================================================
  * Application-specific configuration
  * ============================================================================ */
 
-#if GENOMICS
-/* Genomics-specific flags - specialized settings for genetic analysis */
-#define WRITE_A 0      /**< Write kernel matrix to file (genomics output) */
-#define MPIIO 0        /**< Use MPI I/O for parallel file operations */
-#define CHECKSOLVE 0   /**< Check solution correctness (validation) */
-#define PREDICTION 0   /**< Enable prediction mode (genetic prediction) */
-#else
-/* General application flags - standard settings for general applications */
-#define WRITE_A 0      /**< Write kernel matrix to file (general output) */
-#define MPIIO 0        /**< Use MPI I/O for parallel file operations */
-#define CHECKSOLVE 0   /**< Check solution correctness (validation) */
-#define PREDICTION 0   /**< Enable prediction mode (general prediction) */
+/* Genomics I/O and prediction paths (off by default; -DNAME=1 to enable) */
+#ifndef MPIIO
+#define MPIIO 0
+#endif
+#ifndef CHECKSOLVE
+#define CHECKSOLVE 0
+#endif
+#ifndef PREDICTION
+#define PREDICTION 0
 #endif
 
 /* ============================================================================
@@ -446,7 +438,6 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define FLOPS_GEMM(__m, __n, __k) (FMULS_GEMM((__m), (__k), (__n)) + FADDS_GEMM((__m), (__k), (__n)))  /**< Calculate total FLOPS for GEMM operation */
 
 /* Machine epsilon values - precision limits for different floating point formats */
-#define EPS_DP     1.11e-16  /**< Double precision epsilon (IEEE 754) */
 #define EPS_SP     5.96e-08  /**< Single precision epsilon (IEEE 754) */
 #define EPS_HP     4.88e-04  /**< Half precision epsilon (IEEE 754) */
 #define EPS_HP_GPU 8.88e-01  /**< Half precision GPU epsilon (relaxed precision) */
@@ -465,8 +456,6 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define HICMA_GEMM_TT        7  /**< GEMM Transpose Transpose (C = A^T * B^T) */
 #define HICMA_GEMM_TT_SUMMA  8  /**< GEMM TT with SUMMA algorithm (scalable with both transposed) */
 
-/* GPU buffer allocation strategy - memory management for GPU operations */
-#define GPU_BUFFER_ONCE 1  /**< Allocate GPU buffer once and reuse (memory efficiency) */
 
 /* ============================================================================
  * Utility macros
@@ -565,8 +554,7 @@ typedef struct hicma_parsec_params_s {
     int NB;                   /**< Number of columns in a tile */
     int KB;                   /**< Number of K rows in a tile */
     int NP;                   /**< Number of processes */
-    int HMB;                  /**< Small MB for recursive H-DAGs */
-    int HNB;                  /**< Small NB for recursive H-DAGs */
+    int HNB;                  /**< Inner tile size of the recursive algorithms (--HNB) */
     int MT;                   /**< Number of tiles in row dimension */
     int NT;                   /**< Number of tiles in column dimension */
     int KT;                   /**< Number of tiles in K dimension, also the column dimension in B of TRMM */
@@ -592,7 +580,7 @@ typedef struct hicma_parsec_params_s {
     int reorder_gemm;         /**< Enable GEMM reordering */
     int kind_of_cholesky;     /**< Type of Cholesky decomposition */
     int auto_band;            /**< Enable automatic band size tuning */
-    int sparse;               /**< Enable sparse matrix handling */
+    int sparse;               /**< 0: dense; 1: sparse TLR (kind 6); > 1: sparse TLR, workload-balanced (kind 7) */
     int adaptive_maxrank;     /**< Enable adaptive maxrank adjustment */
     int left_looking;         /**< Use left-looking algorithm */
     int enable_stochastic_rounding; /**< Enable stochastic rounding kernels when available */
@@ -701,10 +689,6 @@ typedef struct hicma_parsec_params_s {
     uint16_t *decisions_gemm_gpu; /**< GPU GEMM type decisions for each tile */
     uint16_t *decisionsB;      /**< Precision decisions for each tile */
 
-    /* ========================================================================
-     * Problem type strings
-     * ======================================================================== */
-    char *str_problem[NB_PROBLEM]; /**< Array of problem type names */
 
     /* ========================================================================
      * Timing measurements
@@ -796,7 +780,6 @@ typedef struct hicma_parsec_params_s {
     double start_time_syrk;       /**< Start time for SYRK */
     double start_time_gemm;       /**< Start time for GEMM */
     double start_time_kernel_add; /**< Start time for kernel addition */
-    double start_time_kernel_sqr_sum_vec; /**< Start time for kernel square sum vector */
     double *gather_time;          /**< Array to gather timing information */
     double *gather_time_tmp;      /**< Temporary array for timing information */
     double *kernel_time_cpu;      /**< Per-CPU-worker GEMM timing accumulator */
@@ -1052,9 +1035,6 @@ typedef struct hicma_parsec_data_s {
     /* ========================================================================
      * Matrix descriptors
      * ======================================================================== */
-    // TODO: dcAd and dcAcpy need to be full matrix? Consider matrix type requirements
-    //parsec_matrix_block_cyclic_t dcAd;      /**< Dense mixed-precision matrix */
-    //parsec_matrix_block_cyclic_t dcAcpy;     /**< Copy of dense mixed-precision matrix */
     parsec_matrix_sym_block_cyclic_t dcAd;       /**< Dense mixed-precision matrix */
     parsec_matrix_sym_block_cyclic_t dcAcpy;     /**< Copy of dense mixed-precision matrix */
     parsec_matrix_sym_block_cyclic_band_t dcA;        /**< Main matrix for TLR or mixed-precision+TLR */
@@ -1062,6 +1042,7 @@ typedef struct hicma_parsec_data_s {
     parsec_matrix_sym_block_cyclic_band_t dcDist;     /**< Distribution matrix for kernel execution */
     parsec_matrix_sym_block_cyclic_band_t dcRank;     /**< Rank information matrix (if PRINT_RANK enabled) */
     parsec_matrix_block_cyclic_t dcFake;              /**< Fake matrix for auto-band distribution */
+    parsec_matrix_sym_block_cyclic_band_t dcReorder;  /**< GEMM order of each tile (hicma_parsec_reorder_gemm) */
     
     /* ========================================================================
      * Result validation matrices
@@ -1394,6 +1375,35 @@ int hicma_parsec_band_size_dense_auto_tuning( parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params,
         starsh_params_t *params_kernel );
+
+/**
+ * @brief Order the GEMM updates of each off-band tile by the ranks of their operands
+ *
+ * Kept for future use, not called: see reorder_gemm.jdf for the status and
+ * what wiring it into the Cholesky needs. When params->reorder_gemm > 1, sets
+ * up data->dcReorder and fills, for every off-band tile (m, n), the k-order
+ * of its GEMMs: ascending min(rank(A(m,k)), rank(A(n,k))) for k in
+ * 1 .. n-reorder_gemm, k = 0 first and the last reorder_gemm-1 updates in
+ * place. Needs the gathered params->rank_array (hicma_parsec_matrix_pre_analysis).
+ * hicma_parsec_free_memory frees dcReorder when params->reorder_gemm is set.
+ *
+ * @return 0; nothing is done when params->reorder_gemm is 0
+ */
+int hicma_parsec_reorder_gemm( parsec_context_t *parsec,
+        hicma_parsec_data_t *data,
+        hicma_parsec_params_t *params );
+
+/** Runs the reorder_gemm taskpool (reorder_gemm.jdf) */
+int parsec_reorder_gemm(parsec_context_t *parsec,
+                        parsec_tiled_matrix_t *dcAr,
+                        parsec_tiled_matrix_t *dcRG,
+                        int *rank_array, int band_size_dense,
+                        int reorder_gemm);
+
+/** Previous and next k of GEMM (m, n, k) in the order of dcReorder; -1 at the
+ *  ends and on processes that do not own tile (m, n) */
+int reorder_gemm_k_pre(parsec_tiled_matrix_t *descRG, int m, int n, int k);
+int reorder_gemm_k_next(parsec_tiled_matrix_t *descRG, int m, int n, int k);
 
 /**
  * @brief Calculate memory requirements for Cholesky factorization
@@ -2117,6 +2127,26 @@ void hicma_parsec_matrix_sum_vec( parsec_context_t *parsec,
         parsec_tiled_matrix_t *A,
         hicma_parsec_params_t *params,
         float *vec);
+
+/**
+ * @brief Sum of the entries of a tiled matrix whose tiles may be stored in
+ *        different precisions (a checksum for debugging and comparing runs)
+ *
+ * Collective. Each tile is read as FP64 (DENSE_DP, LOW_RANK_DP) or FP32
+ * (DENSE_SP, DENSE_HP, DENSE_FP8, LOW_RANK_SP) from @p decisions, or in the
+ * descriptor's element type (double or float) when @p decisions is NULL; a
+ * low-rank tile adds the entries of its U and V factors.
+ *
+ * @param decisions storage decision per tile (index n*NT+m): params->decisions
+ *        before a factorization, params->decisions_storage_final after one; or NULL
+ * @param dcAr ranks of the low-rank tiles (data->dcAr), or NULL when there are none
+ * @param lower 1: only the tiles on and below the diagonal
+ * @return the sum, identical on every process and for every process grid; NaN
+ *         or Inf if a tile holds one (reported per tile on stderr)
+ */
+double hicma_parsec_matrix_sum(parsec_context_t *parsec,
+        parsec_tiled_matrix_t *dcA, parsec_tiled_matrix_t *dcAr,
+        const uint16_t *decisions, int lower);
 
 /**
  * @brief Print symmetric matrix tile in human-readable format

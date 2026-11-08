@@ -120,4 +120,46 @@ after the library changes.
   time (no runtime search path in the installed library under RUNPATH
   semantics); fixed with CMAKE_INSTALL_RPATH ($ORIGIN, prefix lib dir, link
   path). Both CI jobs pass on the final commit of ecrc/hicma-x#13.
+- 2026-11-08: second pass on request: tile/LAPACK conversion JDFs merged
+  (`TODOs` item 1); external-user walkthrough (fresh clone, BUILD.md verbatim,
+  an embedding application) and corner-case sweeps (61 CPU cases on methane,
+  83 GPU cases on guyot with 1 process x 8 A100s, 8 ranks x 1 and 4 ranks x 2).
+  Eleven problems fixed, among them kind 3 on GPUs (reshape abort, sender
+  conversion), FP16-accumulation GEMM scalars, sparse kinds with a single tile
+  row, embedding crashes and the BLAS run-time path; see
+  `release-readiness.md` section 5.6. Final tree: CTest 23/23 (CPU) and 37/37
+  (CUDA, methane and guyot), matrix 31 + 50 cases identical to the baseline
+  except the mesh fix, HIP compiles.
+- 2026-11-08 (third pass, on request): `TODOs` item 3 done (one
+  multi-precision `hicma_parsec_matrix_sum`); macro design of
+  `hicma_parsec_internal.h` reviewed (`code-review.md` section 8): switches
+  settable with -D, dead ones removed, every value compiled and run,
+  `GPU_BUFFER_ONCE` removed (broken and slower), workload-balance strategy 4
+  heap corruption fixed; AddressSanitizer runs found the pool-storage leak
+  (fixed: kind-10 memory over 8 runs 1238 -> 605 MB). See
+  `release-readiness.md` section 5.7.
+- 2026-11-08 (fourth pass, on request): build scripts rewritten for the
+  single-configure build, `scripts/machines/legacy/` removed; validating them
+  found that CUDA builds without an explicit architecture compiled for sm_52
+  only (fixed) and that the kind-3 guards made the JDF compiler print fatal
+  errors (fixed). See `release-readiness.md` section 5.8.
+- 2026-11-08 (on request): GEMM reordering (`reorder_gemm.jdf`,
+  `hicma_parsec_reorder_gemm`) restored for future use, not wired in; its
+  launch compiles, its sort and pool leak are fixed.
+- 2026-11-08 (fifth pass, on request): macros and data structures
+  inventoried and reviewed (`code-review.md` section 9): unused macros and
+  fields removed, local and climate switches settable with -D, two climate
+  debug paths fixed; matrix identical to the third pass. See
+  `release-readiness.md` section 5.9.
+- 2026-11-08 (on request): the 28 unnamed `#if 0`/`#if 1` blocks unwrapped,
+  deleted or named (`GENOMICS_SYRK_ISYRK`); matrix again identical.
+- 2026-11-08 (on request): CI hardened after a runner-dependent failure:
+  BLAS thread-safety fixture for every HiCMA case, runner CPU/BLAS printed,
+  `OPENBLAS_NUM_THREADS=1`. See `release-readiness.md` section 5.10.
 
+- 2026-11-08 (sixth pass, on request): external-user pass (fresh clone,
+  README/TESTS walkthrough, DPLASMA comparison). Fixed: `--nruns` crash in
+  TLR runs, wrong help defaults, duplicate and uninitialized summary line,
+  missing revision, two zero exit codes; notes for `--gpus 0` with visible
+  GPUs, fully dense TLR kinds, and launcher bindings. See
+  `release-readiness.md` section 5.11.

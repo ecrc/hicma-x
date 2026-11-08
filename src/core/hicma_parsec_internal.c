@@ -28,6 +28,9 @@
 #ifdef GSL
 #include <gsl/gsl_errno.h>
 #endif
+#if defined(PARSEC_HAVE_HWLOC)
+#include <hwloc.h>
+#endif
 
 /*******************************
  * Global Variables and Constants *
@@ -136,9 +139,10 @@ static int parse_arg_value(const char *arg, int type, void *target) {
     char *endptr;
     
     switch(type) {
-        case 0: // int - parse as base-10 integer
-            *(int*)target = strtol(arg, &endptr, 10);
-            return (*endptr == '\0') ? 0 : -1;
+        case 0: // int - base 10, or base 16 with a 0x prefix (the --tensor_gemm masks are documented in hex)
+            *(int*)target = strtol(arg, &endptr,
+                                   ('0' == arg[0] && ('x' == arg[1] || 'X' == arg[1])) ? 16 : 10);
+            return (*endptr == '\0' && endptr != arg) ? 0 : -1;
         case 1: // double - parse as floating-point number
             *(double*)target = strtod(arg, &endptr);
             return (*endptr == '\0') ? 0 : -1;
@@ -232,8 +236,8 @@ static int is_negative_number(const char *str) {
 static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t *params) {
     config_option_t options[] = {
         // PaRSEC specific options
-        {"cores", "Number of concurrent threads (default: number of physical hyper-threads)", 0, &params->cores},
-        {"gpus", "Number of GPUs (default: 0)", 0, &params->gpus},
+        {"cores", "Number of compute threads per process (default: number of physical cores)", 0, &params->cores},
+        {"gpus", "Number of GPUs per process (default: 0, CPU only)", 0, &params->gpus},
         {"P", "Rows (P) in the PxQ process grid (default: NP)", 0, &params->P},
         {"Q", "Columns (Q) in the PxQ process grid (default: NP/P)", 0, &params->Q},
         {"grid_rows", "Same as --P", 0, &params->P},
@@ -241,10 +245,10 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"KP", "Block rows (KP) in the PxQ process grid (default: 1)", 0, &params->KP},
         {"KQ", "Block columns (KQ) in the PxQ process grid (default: 1)", 0, &params->KQ},
         {"M", "Row dimension (M) of the matrices; must equal N (default: N)", 0, &params->M},
-        {"N", "Column dimension (N) of the matrices (required)", 0, &params->N},
+        {"N", "Column dimension (N) of the matrices (default: 2048)", 0, &params->N},
         {"K", "Columns (K) of B in the TRMM (default: N)", 0, &params->K},
         {"MB", "Row tile size; must equal NB (default: NB)", 0, &params->MB},
-        {"NB", "Tile size (required)", 0, &params->NB},
+        {"NB", "Tile size (default: 2048)", 0, &params->NB},
         {"KB", "Tile size along K; must equal NB (default: NB)", 0, &params->KB},
         {"check", "Verify the results (--check, or --check 0|1)", 3, &params->check},
         {"check_tol", "Residual bound ||LL^T-A||_F/||A||_F accepted by --check (default: fixedacc)", 1, &params->check_tol},
@@ -267,7 +271,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"band_dense_dp", "Dense band double precision", 0, &params->band_size_dense_dp},
         {"band_dense_sp", "Dense band single precision", 0, &params->band_size_dense_sp},
         {"band_dense_hp", "Dense band half precision", 0, &params->band_size_dense_hp},
-        {"band_dense", "Dense band size, default 1: only diagonal is dense", 0, &params->band_size_dense},
+        {"band_dense", "Dense band size in tiles (default: NT, every tile dense; 1: only the diagonal dense, the other tiles low-rank)", 0, &params->band_size_dense},
         {"band_low_rank_dp", "Low rank band double precision", 0, &params->band_size_low_rank_dp},
         {"band_dist", "If 0: normal two_dim_block_cyclic; if >0: with band distribution", 0, &params->band_size_dist},
         {"band_p", "Row process grid on band, default 1", 0, &params->band_p},
@@ -289,7 +293,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"band_size_termination", "Band size auto-tuning termination on GPU, default 3.0", 1, &params->band_size_auto_tuning_termination},
         {"left_looking", "Modified left-looking Cholesky (row)", 0, &params->left_looking},
         {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not with FP8 GEMMs", 0, &params->enable_stochastic_rounding},
-        {"nruns", "The number of runs of Cholesky", 0, &params->nruns},
+        {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
         
         // Kernel parameters
@@ -303,7 +307,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"noise", "Noise in kernels", 1, &params->noise},
         
         // Special cases
-        {"HNB", "Inner NB used for recursive algorithms (default: MB)", 0, &params->HNB},
+        {"HNB", "Inner NB used for recursive algorithms (default: 300)", 0, &params->HNB},
         {"nsnp", "Number of SNPs (number of snps for each individual)", 0, &params->nsnp},
         
         {"numobj", "Number of objects (number of viruses within a population)", 0, &params->numobj},
@@ -363,7 +367,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
     // Second pass: parse all arguments
     for (int i = 1; i < argc; i++) {
         char *arg = argv[i];
-        char *value = NULL;
+        const char *value = NULL;
         
         // Skip if it's a PaRSEC/MPI argument
         // TODO
@@ -400,11 +404,18 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
                 break;
             }
             
-            char *option_name = arg + 2;
-            char *equals = strchr(option_name, '=');
+            /* Copy the name instead of cutting "--opt=value" in place: argv
+             * belongs to the caller (it may be read-only string literals of
+             * an embedding application) and is printed and parsed again later */
+            char option_name[128];
+            const char *name_start = arg + 2;
+            const char *equals = strchr(name_start, '=');
+            size_t name_len = equals ? (size_t)(equals - name_start) : strlen(name_start);
+            if( name_len >= sizeof(option_name) ) name_len = sizeof(option_name) - 1;
+            memcpy(option_name, name_start, name_len);
+            option_name[name_len] = '\0';
             
             if (equals) {
-                *equals = '\0';
                 value = equals + 1;
             } else if (i + 1 < argc && (argv[i + 1][0] != '-' || is_negative_number(argv[i + 1]))) {
                 value = argv[i + 1];
@@ -567,6 +578,18 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
      * set fields before hicma_parsec_init(); climate_emulator_init sets its
      * overrides after it. */
     memset(params, 0, sizeof(*params));
+
+    /* An application that embeds HiCMA-X may have no command line to pass
+     * (argc 0, argv NULL): give MPI, PaRSEC and the executable-path logic a
+     * program name instead of dereferencing argv[0]. */
+    {
+        static char hicma_program_name[] = "hicma_parsec";
+        static char *hicma_default_argv[] = { hicma_program_name, NULL };
+        if( *_argc < 1 || NULL == *_argv ) {
+            *_argc = 1;
+            *_argv = hicma_default_argv;
+        }
+    }
 
     // Default: assume we did not initialize MPI
     params->mpi_initialized_by_hicma = 0;
@@ -796,6 +819,9 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     // Ensure process grid dimensions are valid and consistent with number of nodes
     if( 0 == params->P
             || params->Q * params->P != params->nodes ) {
+        if( 0 == params->rank && (params->P > 0 || params->Q > 0) )
+            fprintf(stderr, YEL "The requested process grid (--P %d --Q %d) does not cover the %d processes; "
+                    "choosing one\n" RESET, params->P, params->Q, params->nodes);
         params->Q = hicma_parsec_process_grid_calculation( params->nodes );
         params->P = params->nodes / params->Q;
     }
@@ -805,6 +831,12 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
 
     /* Matrix Dimension Validation and Default Assignment */
     // Matrix size N is required for most computations
+    if( params->N < 0 || params->NB < 0 || params->M < 0 ) {
+        if( 0 == params->rank )
+            fprintf(stderr, RED "Error: negative matrix or tile size (N= %d, M= %d, NB= %d)\n" RESET,
+                    params->N, params->M, params->NB);
+        exit(1);
+    }
     if( params->N <= 0 ) {
         if( 0 == params->rank )
             fprintf(stderr, "Matrix size (N) is not set; set to 2048!\n");
@@ -892,7 +924,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     // Set single precision band size (defaults to general band size)
     if( params->band_size_dense_sp < 0 ) {
         params->band_size_dense_sp = params->band_size_dense;
-        if( 0 == params->rank ) {
+        if( 0 == params->rank && params->verbose ) {
             fprintf( stderr, MAG "Set band_size_dense_sp = band_size_dense\n" RESET );
         }
     }
@@ -900,7 +932,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     // Set half precision band size (defaults to general band size)
     if( params->band_size_dense_hp < 0 ) {
         params->band_size_dense_hp = params->band_size_dense;
-        if( 0 == params->rank ) {
+        if( 0 == params->rank && params->verbose ) {
             fprintf( stderr, MAG "Set band_size_dense_hp = band_size_dense\n" RESET );
         }
     }
@@ -982,7 +1014,7 @@ static void print_arguments(hicma_parsec_params_t *params)
 
 		fprintf(stderr, "#+++++ MB x NB              : %d x %d\n",
 				params->MB, params->NB);
-		fprintf(stderr, "#+++++ HMB x HNB            : %d x %d\n", params->HNB, params->HNB);
+		fprintf(stderr, "#+++++ HNB                  : %d\n", params->HNB);
 	}
 }
 
@@ -1037,6 +1069,7 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 
 	/* Core Detection and Performance Monitoring Setup */
 	// If the number of cores was not specified, detect from PaRSEC context
+	int cores_auto = (params->cores <= 0);
 	if(params->cores <= 0)
 	{
 		int p, nb_total_comp_threads = 0;
@@ -1046,6 +1079,33 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 		}
 		params->cores = nb_total_comp_threads;
     }
+
+#if defined(PARSEC_HAVE_HWLOC)
+    /* PaRSEC runs its threads on the cores the launcher bound the process to,
+     * and Open MPI binds each process to a single core by default (5.0; 4.x
+     * binds to a socket beyond two processes). Say so when the processes of
+     * rank 0's node use at most half of its cores. */
+    {
+        MPI_Comm node_comm;
+        int local_ranks = 1;
+        MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node_comm);
+        MPI_Comm_size(node_comm, &local_ranks);
+        MPI_Comm_free(&node_comm);
+        if( 0 == params->rank && cores_auto ) {
+            hwloc_topology_t topo;
+            int node_cores = 0;
+            if( 0 == hwloc_topology_init(&topo) ) {
+                if( 0 == hwloc_topology_load(topo) )
+                    node_cores = hwloc_get_nbobjs_by_type(topo, HWLOC_OBJ_CORE);
+                hwloc_topology_destroy(topo);
+            }
+            if( params->cores * local_ranks <= node_cores / 2 )
+                fprintf(stderr, YEL "The %d process(es) on this node use %d of its %d cores: the launcher's binding limits "
+                        "the worker threads (Open MPI: --bind-to none, or --map-by ppr:<processes per socket>:package:pe=<cores per process>; "
+                        "Slurm: --cpus-per-task)\n" RESET, local_ranks, params->cores * local_ranks, node_cores);
+        }
+    }
+#endif
 
     // Print parameter summary for verification
     print_arguments(params);
@@ -1083,6 +1143,15 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
                              dplasma_create_cuda_handles, NULL,
                              NULL);
 #endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT) && defined(DPLASMA_HAVE_HIP)
+        /* The DPLASMA routines called with GPUs enabled (dplasma_dtrmm in
+         * --check, for one) take their hipBLAS handle from this key; without
+         * it parsec_info_get returns NULL in their HIP bodies. */
+        parsec_info_register(&parsec_per_stream_infos, "DPLASMA::HIP::HANDLES",
+                             dplasma_destroy_hip_handles, NULL,
+                             dplasma_create_hip_handles, NULL,
+                             NULL);
+#endif
 
         // Check GPU architecture compatibility
         hicma_parsec_check_gpu_arch( params );
@@ -1094,18 +1163,32 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
     params->gpus = hicma_parsec_min(nb_gpus_check, params->gpus);
     /* The precision decisions and the collectives in hicma_parsec_potrf depend
-     * on gpus > 0, and every rank must take the same branches: use the
-     * smallest count found on any rank (a rank with no visible device makes
-     * the whole run CPU-only). */
+     * on gpus > 0, and every rank must take the same branches, so every rank
+     * must use the same count. Lowering params->gpus here is not enough:
+     * PaRSEC enabled this rank's devices in parsec_init, and the wrappers and
+     * GPU bodies keep using them (load balancing modulo params->gpus, the
+     * per-device statistics). Refuse a mismatch on every rank instead. */
     {
-        int gpus_min = params->gpus;
-        MPI_Allreduce(MPI_IN_PLACE, &gpus_min, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
-        if( gpus_min != params->gpus && params->verbose ) {
-            fprintf(stderr, RED "Rank %d: another rank has only %d usable GPUs, using %d instead of %d\n" RESET,
-                    params->rank, gpus_min, gpus_min, params->gpus);
+        int gpus_range[2] = { params->gpus, -params->gpus };   /* min, -max */
+        MPI_Allreduce(MPI_IN_PLACE, gpus_range, 2, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+        if( gpus_range[0] != -gpus_range[1] ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, RED "The processes see between %d and %d usable GPUs; every process must use the same number: "
+                        "run with --gpus %d or make the same devices visible to every process\n" RESET,
+                        gpus_range[0], -gpus_range[1], gpus_range[0]);
+            }
+            exit(1);
         }
-        params->gpus = gpus_min;
     }
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    /* A GPU build runs on the CPU unless --gpus is given: say so when devices are visible */
+    if( 0 == params->gpus && 0 == params->rank ) {
+        int nb_visible = 0;
+        if( cudaSuccess == cudaGetDeviceCount(&nb_visible) && nb_visible > 0 )
+            fprintf(stderr, YEL "%d GPU(s) visible but --gpus is 0: running on the CPU only\n" RESET, nb_visible);
+    }
+#endif
 
     /* cores and gpus are final: allocate the per-worker statistics once */
     hicma_parsec_stats_allocate(params);
@@ -1182,6 +1265,19 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
         params->datatype_convert = RECEIVER_CONVERT;
     }
 
+    /* Kind 3 does not implement the sender-side conversion of mode 2: its JDF
+     * treats any mode but 1 as the receiver mode and always sends the FP64
+     * diagonal factor, while the adaptive send decisions can mark that factor
+     * FP32 (no FP64 tile below it, e.g. --band_dense_dp 1), and the GPU TRSM
+     * would then read FP64 data as FP32. Run it in the receiver mode. */
+    if( ADAPTIVE_CONVERT == params->datatype_convert && DENSE_MP_BAND == params->kind_of_cholesky ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--datatype_convert 2 is not implemented for kind_of_cholesky %d: setting datatype_convert= 0\n" RESET,
+                    params->kind_of_cholesky);
+        }
+        params->datatype_convert = RECEIVER_CONVERT;
+    }
+
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     /* Kinds 1-4 have CUDA bodies only; on HIP their wrappers would install the
      * GPU hooks on the wrong chore and run on the CPU with GPU statistics. */
@@ -1215,8 +1311,8 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 #if !GENOMICS
     if(-1 == params->lookahead && params->band_size_dense >= params->NT && 0 == params->auto_band) {
         params->lookahead = params->gpu_rows * params->P;
-        if( params->rank == 0 ) {
-            fprintf(stderr, RED "Set lookahead to %d = %d X %d\n" RESET, params->lookahead, params->gpu_rows, params->P);
+        if( params->rank == 0 && params->verbose ) {
+            fprintf(stderr, "Set lookahead to %d = %d X %d\n", params->lookahead, params->gpu_rows, params->P);
         }
     }
 #endif
@@ -1270,6 +1366,10 @@ void hicma_parsec_cleanup_parsec(parsec_context_t* parsec, hicma_parsec_params_t
     parsec_info_unregister(&parsec_per_stream_infos, CuHI, NULL);
     /* Note: cublasShutdown() is deprecated in newer cuBLAS versions.
        cuBLAS is now cleaned up automatically by the CUDA runtime. */
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT) && defined(DPLASMA_HAVE_HIP)
+    parsec_info_id_t HipHI = parsec_info_lookup(&parsec_per_stream_infos, "DPLASMA::HIP::HANDLES", NULL);
+    parsec_info_unregister(&parsec_per_stream_infos, HipHI, NULL);
 #endif
 
     // Finalize PaRSEC runtime system - releases all PaRSEC resources
@@ -1428,9 +1528,6 @@ int hicma_parsec_params_init(hicma_parsec_params_t *params, char **argv)
      * =========================================== */
     
     // Copy problem type strings to parameter structure
-    for(int i = 0; i < NB_PROBLEM; i++) {
-        params->str_problem[i] = str_problem[i]; 
-    }
 
     /* ===========================================
      * Initialize timing variables
@@ -1535,9 +1632,10 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
 {
     // Only print on rank 0 to avoid duplicate output in parallel execution
     if( 0 == params->rank ) {
-        printf("\nM=%d N=%d K=%d MB=%d NB=%d KB= %d HNB=%d HNB=%d\n", params->M, params->N, params->K, params->MB, params->NB, params->KB, params->HNB, params->HNB);
+        printf("\nHiCMA-X %s, revision %s\n", HICMA_PARSEC_VERSION_STRING, HICMA_PARSEC_REVISION);
+        printf("M=%d N=%d K=%d MB=%d NB=%d KB= %d HNB=%d\n", params->M, params->N, params->K, params->MB, params->NB, params->KB, params->HNB);
         printf("nodes=%d P=%d Q=%d cores=%d nb_gpus= %d gpu_type= %d verbose= %d\n", params->nodes, params->P, params->Q, params->cores, params->gpus, params->gpu_type, params->verbose);
-        printf("kind_of_problem=%d %s\n", params->kind_of_problem, params->str_problem[params->kind_of_problem]);
+        printf("kind_of_problem=%d %s\n", params->kind_of_problem, str_problem[params->kind_of_problem]);
         printf("fixedacc=%.1e add_diag=%g fixed_rk=%d wave_k=%g\n", params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
         printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory);
         printf("band_size_dist= %d band_size_dense_dp:%d band_size_dense_sp:%d band_size_dense_hp: %d band_size_dense: %d band_size_low_rank_dp:%d NT= %d band_p= %d\n", params->band_size_dist, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_dense_hp, params->band_size_dense, params->band_size_low_rank_dp, params->NT, params->band_p);
@@ -1579,7 +1677,7 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%d %d %d %d   ", params->N, params->N, params->NB, params->NB);
         printf("%d %d   ", params->HNB, params->HNB);
         printf("%d %d %d %d %d %d   ", params->nodes, params->P, params->Q, params->cores, params->NT, params->adaptive_decision);
-        printf("%d %s %.1e %g %d %g   ", params->kind_of_problem, params->str_problem[params->kind_of_problem], params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
+        printf("%d %s %.1e %g %d %g   ", params->kind_of_problem, str_problem[params->kind_of_problem], params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
         printf("%d %d %d %d %d %d  ", params->send_full_tile, params->band_size_dense, params->band_size_dist, params->lookahead, params->reorder_gemm, params->auto_band);
         printf("%d %d %d   ", params->maxrank, params->genmaxrank, params->compmaxrank);
         printf("%lf %lu %lu %llu   ",  params->norm_global, analysis->total_trsm_num, analysis->total_syrk_num, analysis->total_gemm_num);
@@ -1607,11 +1705,7 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lu %lu %lu %lu %lu %lu %lu ", params->nb_gemms[DENSE_DP*params->counter_stride], params->nb_gemms[DENSE_SP*params->counter_stride], params->nb_gemms[DENSE_HP*params->counter_stride], params->nb_gemms[LOW_RANK_DP*params->counter_stride], params->nb_gemms[LOW_RANK_SP*params->counter_stride], params->nb_gemms[DENSE_FP8*params->counter_stride], params->nb_datatype_conversions[0]);
         printf("%d ", params->arena_pinned_memory);
         printf("%d ", params->accumulation_fp32);
-#ifdef GITHASH
-        printf("%s ", xstr(GITHASH));
-#else
-        printf("GITHASH:N/A    ");
-#endif
+        printf("GITHASH:%s ", HICMA_PARSEC_REVISION);
         printf("\"");
         for(int i = 0; i < argc; i++){
             printf("%s ",  argv[i]);
@@ -1994,8 +2088,8 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
      * =========================================== */
     
     // Warn about tile size importance for performance
-    if( params->rank == 0 ) {
-        fprintf(stderr, RED "Tile size is very important to performance, especially for Low-rank. Make sure to tune the tile size for performance!!!\n" RESET);
+    if( params->rank == 0 && params->verbose ) {
+        fprintf(stderr, "Tile size is very important to performance, especially for Low-rank. Make sure to tune the tile size for performance\n");
     }
 
     /* ===========================================
@@ -2023,8 +2117,8 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
     
     // Check half-precision support on CPU
     if( HAVE_HP && !HAVE_HP_CPU && params->gpus < 1 ) {
-        if( params->rank == 0 ) {
-            fprintf(stderr, RED "Half-precision only for accuracy purpose! And it's could be disable by setting HAVE_HP to 0\n" RESET);
+        if( params->rank == 0 && params->verbose ) {
+            fprintf(stderr, "No native FP16 on this CPU: half-precision tiles are emulated (accuracy only, no speed-up)\n");
         }
     }
 
@@ -2136,8 +2230,8 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
     params->band_size_dist = params->band_size_dense;
 #endif
 
-    if( 0 == params->rank && params->band_size_dense != params->band_size_dist )
-        printf(YEL "%d: Band distribution is different from band dense\n" RESET, __LINE__);
+    if( 0 == params->rank && params->verbose && params->band_size_dense != params->band_size_dist )
+        printf("Band distribution (%d) is different from band dense (%d)\n", params->band_size_dist, params->band_size_dense);
 
     /* Re-order GEMM is not support now */
     assert( 0 == params->reorder_gemm );
@@ -2180,6 +2274,14 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
             fflush(stdout);
         }
         params->band_size_low_rank_dp = params->NT;
+    }
+
+    /* Kinds 1 and 2 are the tile low-rank Cholesky, but the default dense band
+     * is the whole matrix */
+    if( 0 == params->rank && params->NT > 1 && params->band_size_dense >= params->NT && !params->auto_band
+        && (DENSE_TLR_MP == params->kind_of_cholesky || DENSE_TLR_DP == params->kind_of_cholesky) ) {
+        fprintf(stderr, YEL "Every tile is dense (dense band of %d tiles): pass --band_dense 1 or --auto_band 1 "
+                "for low-rank tiles\n" RESET, params->NT);
     }
 
     /* Check band_size_* */
@@ -2232,7 +2334,7 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         if( 0 == params->rank ) {
             fprintf(stderr, RED "left_looking should be non-negative\n" RESET);
         }
-        exit(0);
+        exit(1);
     }
 
     /* Make sure tensor_gemm is correct */
@@ -2241,7 +2343,7 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         if( params->rank == 0 ) {
             fprintf(stderr, RED "tensor_gemm BF16 only supports MP+dense (no TLR)\n" RESET);
         }
-        exit(0);
+        exit(1);
     }
 
 #if defined(PARSEC_HAVE_DEV_RECURSIVE_SUPPORT)
@@ -2354,8 +2456,8 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
 #endif
 
         // Notify user about dense memory allocation strategy
-        if( params->rank == 0 ) {
-            printf(YEL "Matrix is dense (band_size_dense >= NT) and auto_band is disabled, so memory is allocated continuously using dcAd instead\n" RESET);
+        if( params->rank == 0 && params->verbose ) {
+            printf("Matrix is dense (band_size_dense >= NT) and auto_band is disabled, so memory is allocated continuously using dcAd instead\n");
             fflush(stdout);
         }
     }
@@ -2438,7 +2540,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
     if( 0 == rank && verbose ) { printf("%d: Dense diagonal, U, V, rank Matrices are allocated\n", __LINE__); fflush(stdout); }
 
     /* Allocate memory for GPU workspace */
-#if (defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)) && GPU_BUFFER_ONCE 
+#if (defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT))
     gpu_temporay_buffer_init( data, params, NB, NB, params->compmaxrank, params->kind_of_cholesky );
 #endif
 
@@ -2632,6 +2734,53 @@ int hicma_parsec_band_size_dense_auto_tuning( parsec_context_t *parsec,
 
 
 /**
+ * @brief Order the GEMM updates of each off-band tile by operand ranks
+ *
+ * Kept for future use, not called (see reorder_gemm.jdf). Sets up
+ * data->dcReorder (one int tile of 2*n entries per tile (m, n), allocated by
+ * the taskpool) and runs reorder_gemm.jdf on the gathered params->rank_array.
+ */
+int hicma_parsec_reorder_gemm( parsec_context_t *parsec,
+        hicma_parsec_data_t *data,
+        hicma_parsec_params_t *params )
+{
+    int rank = params->rank;
+    int nodes = params->nodes;
+    int NT = params->NT;
+    int band_p = params->band_p;
+    int band_size_dense = params->band_size_dense;
+    int band_size_dist = params->band_size_dist;
+    int uplo = params->uplo;
+    int P = params->P;
+    int reorder_gemm = params->reorder_gemm;
+
+    if( 0 == reorder_gemm ) return 0;
+
+    parsec_matrix_sym_block_cyclic_init(&data->dcReorder.off_band, PARSEC_MATRIX_INTEGER,
+            rank, 1, NT, NT, NT*NT, 0, 0,
+            NT, NT*NT, P, nodes/P, uplo);
+    parsec_matrix_block_cyclic_init(&data->dcReorder.band, PARSEC_MATRIX_INTEGER, PARSEC_MATRIX_TILE,
+            rank, 1, NT, band_size_dense, NT*NT, 0, 0,
+            band_size_dist, NT*NT, band_p, nodes/band_p,
+            1, 1, 0, 0);
+    if( (params->auto_band || band_size_dense > 1) && 0 == params->sparse )
+        hicma_parsec_parsec_matrix_sym_block_cyclic_band_init( &data->dcReorder, nodes, rank, band_size_dense );
+    else
+        parsec_matrix_sym_block_cyclic_band_init( &data->dcReorder, nodes, rank, band_size_dense );
+    parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcReorder, "dcReorder_super");
+    parsec_data_collection_set_key(&data->dcReorder.band.super.super, "dcReorder_band");
+
+    SYNC_TIME_START();
+    parsec_reorder_gemm(parsec, (parsec_tiled_matrix_t*)&data->dcAr,
+                        (parsec_tiled_matrix_t*)&data->dcReorder,
+                        params->rank_array, band_size_dense, reorder_gemm);
+    SYNC_TIME_STOP();
+    params->time_reorder = sync_time_elapsed;
+
+    return 0;
+}
+
+/**
  * @brief Calculate memory requirements for Cholesky factorization
  * 
  * This function computes the memory requirements for the Cholesky factorization
@@ -2653,12 +2802,10 @@ int hicma_parsec_band_size_dense_auto_tuning( parsec_context_t *parsec,
  * 
  * @note Memory is calculated per node for distributed systems
  * @note Results are stored in params->memory_per_node and params->memory_per_node_maxrank
- * @note Function exits with error if memory usage exceeds 70% of THRESHOLD_MEMORY_PER_NODE
  */
 int hicma_parsec_memory_calculation( parsec_context_t *parsec,
         hicma_parsec_params_t *params ) 
 {
-    int rank = params->rank;
     int nodes = params->nodes;
     int NT = params->NT;
     int NB = params->NB;
@@ -2677,12 +2824,6 @@ int hicma_parsec_memory_calculation( parsec_context_t *parsec,
 
     params->memory_per_node = size_allocate / (double)1024 / 1024 / 1024 * 8 / nodes; 
     params->memory_per_node_maxrank = size_allocate_maxrank / (double)1024 / 1024 / 1024 * 8 / nodes; 
-
-    if( params->memory_per_node > THRESHOLD_MEMORY_PER_NODE * 0.7 ) {
-        if( 0 == rank )
-            fprintf(stderr, "memory_for_matrix_allocation_per_node : 0.7 * %d < %lf Gbytes\n", THRESHOLD_MEMORY_PER_NODE, params->memory_per_node);
-        exit(1);
-    }
 
     return 0;
 }
@@ -2809,6 +2950,15 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     parsec_tiled_matrix_destroy( &data->dcAr.band.super );
     parsec_tiled_matrix_destroy( &data->dcAr.off_band.super );
 
+    /* dcReorder, set up by hicma_parsec_reorder_gemm */
+    if( params->reorder_gemm ) {
+        parsec_band_free_memory(parsec, (parsec_tiled_matrix_t *)&data->dcReorder, params, FREE_BAND_MEMORY);
+        parsec_band_free_memory(parsec, (parsec_tiled_matrix_t *)&data->dcReorder, params, FREE_OFFBAND_MEMORY);
+        parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcReorder );
+        parsec_tiled_matrix_destroy( &data->dcReorder.band.super );
+        parsec_tiled_matrix_destroy( &data->dcReorder.off_band.super );
+    }
+
     /* dcDist */
     if( params->sparse ) {
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcDist );
@@ -2921,7 +3071,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     params->info_gpu = NULL;
 
     /* GPU workspace */
-#if (defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)) && GPU_BUFFER_ONCE 
+#if (defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT))
     gpu_temporay_buffer_fini( data, params->kind_of_cholesky );
 #endif
 }
@@ -3103,7 +3253,7 @@ void parsec_print_cm_sym(parsec_context_t* parsec, parsec_tiled_matrix_t *dcA,  
     
     float *tempaa=(float *)malloc((size_t)dcA->llm*(size_t)dcA->lln*
                                         (size_t)parsec_datadist_getsizeoftype(dcA->mtype));
-    hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)dcA, tempaa, p, q);
+    if( 0 != hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)dcA, tempaa, p, q) ) exit(1);  /* message printed by the conversion */
 
     
     printf("\nM:%d, Node(%d): \n", dcA->llm, node);

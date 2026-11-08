@@ -30,10 +30,21 @@
  * ============================================================================= */
 
 /* Enable/disable process execution time printing for performance analysis */
+#ifndef PRINT_PROCESS_EXE_TIME
 #define PRINT_PROCESS_EXE_TIME 0
+#endif
 
 /* Enable/disable thread execution time printing for fine-grained profiling */
+#ifndef PRINT_THREAD_EXE_TIME
 #define PRINT_THREAD_EXE_TIME 0
+#endif
+
+/* SYRK of the genomics drivers: 0 computes it with hicma_parsec_syrk (the GEMM
+ * taskpools, full product); 1 with dplasma_isyrk (lower triangle, 8-bit
+ * integer isyrk_LT.jdf) */
+#ifndef GENOMICS_SYRK_ISYRK
+#define GENOMICS_SYRK_ISYRK 0
+#endif
 
 /* =============================================================================
  * Core Function Implementations
@@ -243,7 +254,7 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     /* Step 5: Calculate memory requirements for matrix allocation */
     SYNC_TIME_START();
     hicma_parsec_memory_calculation( parsec, params );
-    SYNC_TIME_PRINT(params->rank, ("Memory for matrix allocatiion" "\tactual= %lf GB maxrank= %lf GB\n",
+    SYNC_TIME_PRINT(params->rank, ("Memory for matrix allocation" "\tactual= %lf GB maxrank= %lf GB\n",
                 params->memory_per_node, params->memory_per_node_maxrank));
 
     /* Step 6: Perform sparse matrix analysis for workload optimization */
@@ -470,11 +481,12 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
             break;
 
         default:
-            /* Invalid Cholesky type specified */
+            /* Invalid Cholesky type: every rank has the same parameters */
             if( 0 == params->rank ) {
-                fprintf(stderr, RED "ERROR: Cholesky is not called. Make sure the right parameters are used !!!\n\n");
+                fprintf(stderr, RED "ERROR: --kind_of_cholesky %d is not one of 1 to 10; no factorization run\n" RESET,
+                        params->kind_of_cholesky);
             }
-            return 1;
+            exit(1);
     }
 
     if( 0 != rc ) {
@@ -808,10 +820,11 @@ void hicma_parsec_writeB(parsec_context_t *parsec,
                                     (size_t)parsec_datadist_getsizeoftype(B->mtype));
 
     /* Convert from tile format to LAPACK format in single precision */
-    if(symm)
-        hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P);
-    else
-        hicma_parsec_Tile_to_Lapack_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P);
+    if(symm) {
+        if( 0 != hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P) ) exit(1);  /* message printed by the conversion */
+    } else {
+        if( 0 != hicma_parsec_Tile_to_Lapack_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P) ) exit(1);  /* message printed by the conversion */
+    }
     
     /* Write matrix using MPI-IO with float precision */
     MPI_Writing_sfile(filename, rank, DB, B->llm*B->lln, MPI_FLOAT, darrayB);
@@ -824,10 +837,11 @@ void hicma_parsec_writeB(parsec_context_t *parsec,
                                     (size_t)parsec_datadist_getsizeoftype(B->mtype));
 
     /* Convert from tile format to LAPACK format in single precision */
-    if(symm)
-        hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P);
-    else
-        hicma_parsec_Tile_to_Lapack_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P);
+    if(symm) {
+        if( 0 != hicma_parsec_Tile_to_Lapack_sym_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P) ) exit(1);  /* message printed by the conversion */
+    } else {
+        if( 0 != hicma_parsec_Tile_to_Lapack_single( parsec, (parsec_tiled_matrix_t *)B, DB, P, nodes/P) ) exit(1);  /* message printed by the conversion */
+    }
 
     /* Write matrix directly to binary file */
     FILE *FY;
@@ -907,12 +921,6 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
 #endif
     SYNC_TIME_PRINT(params->rank, ("sqr_sum_vec\n"));
 
-#if 0
-    for(int i = 0; i < params->N; i++) {
-        if(vec[i] != vec1[i]) printf("ERROR %d %f %f\n", i, vec[i], vec1[i]);
-    } 
-#endif
-
     //float totalA1 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
     //       (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
     //if( 0 == params->rank ) {
@@ -941,19 +949,17 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
         gettimeofday(&tstart, NULL);
         params->start_time_syrk = tstart.tv_sec + tstart.tv_usec / 1.0e6;
 
-#if 1
+#if GENOMICS_SYRK_ISYRK
+        dplasma_isyrk(parsec, params->uplo, PlasmaTrans,
+                -2.0, (parsec_tiled_matrix_t *)&A,
+                0.0,  (parsec_tiled_matrix_t *)AA, 8,
+                params, data);
+#else
         hicma_parsec_syrk(parsec,
                 PlasmaTrans, PlasmaNoTrans,
                 -2.0, (parsec_tiled_matrix_t *)&A,
                 (parsec_tiled_matrix_t *)&A,
                 0.0,  (parsec_tiled_matrix_t *)AA, params, data);
-#else
-    dplasma_isyrk(parsec, params->uplo, PlasmaTrans,
-               -2.0,
-               (parsec_tiled_matrix_t *)&A,
-               0.0,
-               (parsec_tiled_matrix_t *)AA, 8,
-               params, data);
 #endif
       //parsec_print_cm_sym(parsec, AA,  params->nodes,  params->P, params->Q);
 
@@ -1061,7 +1067,7 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         
         MPI_Reading_sfile(params->pheno_file, params->rank, phenoB, B->llm*B->lln, MPI_FLOAT, darrayB);
         
-        hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P);
+        if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
         
         free(phenoB);
 
@@ -1077,7 +1083,7 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         if(params->rank == 0) fprintf(stderr, RED "\nSTART READING B:\n" RESET); 
         read_file(params->pheno_file, params->RHS, params->N, phenoB);
         
-        hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P);
+        if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
             
         //parsec_print_cm(parsec, (parsec_tiled_matrix_t *)B,  nodes, P, Q);
         parsec_data_free(phenoB);
@@ -1108,7 +1114,7 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
 
     read_file(gene_file, params->N, params->nsnp, geneA); //This is only for single precsion 
         
-    hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)&A, geneA, params->P, params->Q); //This is only for single precsion 
+    if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)&A, geneA, params->P, params->Q) ) exit(1);  /* message printed by the conversion */ //This is only for single precsion 
     parsec_data_free(geneA);
 
     #if PREDICTION 
@@ -1122,7 +1128,7 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         if(params->rank == 0) fprintf(stderr, RED "\nSTART READING B:\n" RESET); 
         read_file(params->pheno_file, params->RHS, params->N, phenoB);
         
-        hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P);
+        if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
             
         //parsec_print_cm(parsec, (parsec_tiled_matrix_t *)B,  nodes, P, Q);
         parsec_data_free(phenoB);
@@ -1156,17 +1162,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
 #endif
     SYNC_TIME_PRINT(params->rank, ("sqr_sum_vec\n"));
 
-#if 0
-    for(int i = 0; i < params->N; i++) {
-        if(vec[i] != vec1[i]) printf("ERROR %d %f %f\n", i, vec[i], vec1[i]);
-    } 
-#endif
-
-#if 0
-    for(int i = 0; i < params->N; i++) {
-        printf("%f ", vec[i]);
-    }
-#endif
     //float totalA1 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
     //       (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
     //if( 0 == params->rank ) {
@@ -1178,14 +1173,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
     parsec_convert_s2i(parsec, (parsec_tiled_matrix_t *)&A, 8);
     SYNC_TIME_PRINT(params->rank, ("s2i\n"));
 #endif
-    #if 0
-    if(params->gpus > 0) {
-        SYNC_TIME_START();
-        hicma_parsec_potrf_L_warmup( parsec, (parsec_tiled_matrix_t *)&A, params, 0);
-        hicma_parsec_potrf_L_warmup( parsec, (parsec_tiled_matrix_t *)AA, params, 1);
-        SYNC_TIME_PRINT(params->rank, ("warmup\n"));
-    }
-    #endif
 
     struct timeval tstart;
     struct timeval tend;
@@ -1196,19 +1183,17 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         gettimeofday(&tstart, NULL);
         params->start_time_syrk = tstart.tv_sec + tstart.tv_usec / 1.0e6;
 
-#if 1
+#if GENOMICS_SYRK_ISYRK
+        dplasma_isyrk(parsec, params->uplo, PlasmaTrans,
+                -2.0, (parsec_tiled_matrix_t *)&A,
+                0.0,  (parsec_tiled_matrix_t *)AA, 8,
+                params, data);
+#else
         hicma_parsec_syrk(parsec,
                 PlasmaTrans, PlasmaNoTrans,
                 -2.0, (parsec_tiled_matrix_t *)&A,
                 (parsec_tiled_matrix_t *)&A,
                 0.0,  (parsec_tiled_matrix_t *)AA, params, data);
-#else
-    dplasma_isyrk(parsec, params->uplo, PlasmaTrans,
-               -2.0,
-               (parsec_tiled_matrix_t *)&A,
-               0.0,
-               (parsec_tiled_matrix_t *)AA, 8,
-               params, data);
 #endif
 
         /* Timer ends */
@@ -1344,7 +1329,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
                 dgeneA[i] = (double) sgeneA[i];
             }
         
-            hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)&A, dgeneA, P, nodes/P);
+            if( 0 != hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)&A, dgeneA, P, nodes/P) ) exit(1);  /* message printed by the conversion */
             //parsec_print_cm( parsec, (parsec_tiled_matrix_t *)&A, rank, P, nodes/P);
         
             free(sgeneA);
@@ -1367,7 +1352,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
         if(rank == 0) fprintf(stderr, RED "\nRead A from file:\n" RESET);
         read_file(gene_file, N, SNP, geneA);
         
-        hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)&A, geneA, P, Q);
+        if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)&A, geneA, P, Q) ) exit(1);  /* message printed by the conversion */
         free(geneA);
         #endif
 
@@ -1472,7 +1457,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             dphenoB[i]=(double)sphenoB[i];
         
         /* Convert from LAPACK format to tiled format for PaRSEC */
-        hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)B, dphenoB, P, nodes/P);
+        if( 0 != hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)B, dphenoB, P, nodes/P) ) exit(1);  /* message printed by the conversion */
         
         /* Clean up allocated memory */
         parsec_data_free(dphenoB);
@@ -1491,7 +1476,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             read_file(params->pheno_file, params->RHS, params->N, phenoB);
         
             /* Convert from LAPACK format to tiled format for PaRSEC */
-            hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P);
+            if( 0 != hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
             
             /* Clean up allocated memory */
             parsec_data_free(phenoB);
