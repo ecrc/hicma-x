@@ -288,6 +288,49 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     hicma_parsec_decisions_update( parsec, data, params );
     SYNC_TIME_PRINT(params->rank, ("Decision update: %d\n", params->adaptive_decision));
 
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    /* The FP16 matrix instructions of AMD gfx90a (MI200) flush FP16 subnormal
+     * inputs (|x| < 6.1e-5) to zero, and FP16 tiles are chosen for their small
+     * entries: at N=30720 the FP16 tiles of an adaptive kind-5 run gave
+     * ||LL^T-A||/||A|| = 1.0e-5 for --fixedacc 1e-8, the same tiles in BF16
+     * (FP32's exponent range) 1.2e-8. --tensor_gemm chooses; say so when the
+     * decisions produced FP16 tiles. The run-time decision (kind 10) scales its
+     * FP16 operands and is not concerned. */
+    if( params->gpus > 0 && 0 == params->rank && !params->adaptive_decision_runtime
+        && (MASK_TF16_A16_B16_C32_OP32 == HICMA_FP16_GEMM(params) || MASK_TF16_A16_B16_C16_OP16 == HICMA_FP16_GEMM(params)) ) {
+        const int NT = params->NT;
+        int nb_hp = 0;
+        for( int k = 0; k < NT; k++ )
+            for( int m = k; m < NT; m++ )
+                nb_hp += DENSE_HP == params->decisions[k*NT+m];
+        if( nb_hp > 0 )
+            fprintf(stderr, YEL "%d FP16 tiles on an AMD GPU, whose FP16 GEMMs flush entries below 6.1e-5 to zero: "
+                    "they can lose accuracy; --tensor_gemm_hp 0x20 (BF16) avoids it when every tile is dense\n" RESET, nb_hp);
+    }
+#endif
+
+    /* Step 10b: with FP16 C (--tensor_gemm_hp 0x10) a dense FP16 tile goes to
+     * FP16 at its first update and back at its last, which a rank-0 low-rank
+     * operand skips: refuse it on GPUs when a low-rank tile has rank 0 (the
+     * decisions are final and the same on every rank) */
+    if( params->gpus > 0 && 0 == params->iminrk && MASK_TF16_A16_B16_C16_OP16 == HICMA_FP16_GEMM(params)
+        && (params->band_size_dense < params->NT || params->auto_band) ) {
+        const int NT = params->NT;
+        int has_lr = 0, has_hp = 0;
+        for( int k = 0; k < NT; k++ ) {
+            for( int m = k+1; m < NT; m++ ) {
+                has_lr |= LOW_RANK_DP == params->decisions[k*NT+m] || LOW_RANK_SP == params->decisions[k*NT+m];
+                has_hp |= DENSE_HP == params->decisions[k*NT+m];
+            }
+        }
+        if( has_lr && has_hp ) {
+            if( 0 == params->rank )
+                fprintf(stderr, RED "a low-rank tile has rank 0, which skips the FP16 conversion of C under "
+                        "--tensor_gemm_hp 0x10: use 0x8\n" RESET);
+            exit(1);
+        }
+    }
+
     /* Step 11: Convert double precision to single precision for mixed precision operations */
 #if !GENOMICS
     if( params->kind_of_cholesky == DENSE_MP_BAND
@@ -321,7 +364,6 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
             A = (parsec_tiled_matrix_t *)&data->dcAd;
         }
         SYNC_TIME_START();
-        //hicma_parsec_warmup_potrf(params->rank, params->uplo, 3872, parsec);
         hicma_parsec_potrf_L_warmup_dense( parsec, A, params );
         SYNC_TIME_PRINT(params->rank, ("Warmup\n"));
     }
@@ -376,13 +418,15 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     hicma_parsec_require_full_tiles(params, "Cholesky factorization");
 
     /* FP16 C with FP32 accumulation exists in the TRMM GEMMs only; the dense
-     * FP16 Cholesky GEMM aborts on it (hicma_parsec_core.c), so say so here */
-    if( params->tensor_gemm & MASK_TF16_A16_B16_C16_OP32 ) {
+     * FP16 Cholesky GEMM aborts on it (hicma_parsec_core.c). An invalid
+     * parameter, like those hicma_parsec_init rejects: the drivers ignored the
+     * former return value and exited 0 without a factorization. */
+    if( MASK_TF16_A16_B16_C16_OP32 == HICMA_FP16_GEMM(params) ) {
         if( 0 == params->rank ) {
             fprintf(stderr, RED "--tensor_gemm 0x80 (FP16 C, FP32 accumulation) is supported by the TRMM only, "
                     "not by the Cholesky GEMMs\n" RESET);
         }
-        return 1;
+        exit(1);
     }
 
     /* Auto-configure lookahead parameter if not specified (-1 means auto) */
@@ -921,12 +965,6 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
 #endif
     SYNC_TIME_PRINT(params->rank, ("sqr_sum_vec\n"));
 
-    //float totalA1 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
-    //       (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
-    //if( 0 == params->rank ) {
-    //    fprintf(stderr, "sum of totalA1 matrix %e\n", totalA1);
-    // }
-
 #if GENOMICS_ALLOCATE_SP
     SYNC_TIME_START();
     parsec_convert_s2i(parsec, (parsec_tiled_matrix_t *)&A, 8);
@@ -972,8 +1010,6 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
                     params->nodes, params->gpus, params->N, params->nsnp, params->lookahead, flops, params->P, params->Q, params->NB));
     }
 
-    //parsec_convert_i2s(parsec, (parsec_tiled_matrix_t *)&A, 8);
-
     //parsec_data_free(A.mat);
     parsec_memory_free_tile(parsec, (parsec_tiled_matrix_t*)&A, params, 0); 
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&A);
@@ -993,12 +1029,6 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
     double iadd_kernel_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_kernel_add;
 
     SYNC_TIME_PRINT(params->rank, ("hicma_parsec_kernel_add \n"));
-
-    /*float totalA2 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
-      (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
-      if( 0 == params->rank ) {
-      fprintf(stderr, "sum of totalA2 matrix %e\n", totalA2);
-      }*/
 }
 
 
@@ -1085,7 +1115,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         
         if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
             
-        //parsec_print_cm(parsec, (parsec_tiled_matrix_t *)B,  nodes, P, Q);
         parsec_data_free(phenoB);
 
     
@@ -1130,7 +1159,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
         
         if( 0 != hicma_parsec_Lapack_to_Tile_Single( parsec, (parsec_tiled_matrix_t *)B, phenoB, params->P, params->nodes/params->P) ) exit(1);  /* message printed by the conversion */
             
-        //parsec_print_cm(parsec, (parsec_tiled_matrix_t *)B,  nodes, P, Q);
         parsec_data_free(phenoB);
 
     #endif
@@ -1142,7 +1170,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
 
 #endif
 
-    //parsec_print_cm(parsec, &A,  params->nodes,  params->P, params->Q);
     
     SYNC_TIME_START();
     float *vec = (float *)malloc(sizeof(float)*params->N);
@@ -1161,12 +1188,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
     hicma_parsec_matrix_sum_vec(parsec, (parsec_tiled_matrix_t *)&A, params, vec);
 #endif
     SYNC_TIME_PRINT(params->rank, ("sqr_sum_vec\n"));
-
-    //float totalA1 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
-    //       (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
-    //if( 0 == params->rank ) {
-    //    fprintf(stderr, "sum of totalA1 matrix %e\n", totalA1);
-    // }
 
 #if GENOMICS_ALLOCATE_SP
     SYNC_TIME_START();
@@ -1208,8 +1229,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
     //parsec_print_cm_sym(parsec, AA,  params->nodes,  params->P, params->Q);
     
 
-    //parsec_convert_i2s(parsec, (parsec_tiled_matrix_t *)&A, 8);
-
     //parsec_data_free(A.mat);
     parsec_memory_free_tile(parsec, (parsec_tiled_matrix_t*)&A, params, 0); 
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&A);
@@ -1229,12 +1248,6 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
     double iadd_kernel_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_kernel_add;
 
     SYNC_TIME_PRINT(params->rank, ("hicma_parsec_kernel_add \n"));
-
-    /*float totalA2 = hicma_parsec_matrix_ssum( parsec, (parsec_tiled_matrix_t *)&A,
-      (parsec_tiled_matrix_t*)&data->dcAr, params->decisions );
-      if( 0 == params->rank ) {
-      fprintf(stderr, "sum of totalA2 matrix %e\n", totalA2);
-      }*/
 }
 
 void hicma_kernal_matrix(parsec_context_t *parsec,
@@ -1330,7 +1343,6 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             }
         
             if( 0 != hicma_parsec_Lapack_to_Tile( parsec, (parsec_tiled_matrix_t *)&A, dgeneA, P, nodes/P) ) exit(1);  /* message printed by the conversion */
-            //parsec_print_cm( parsec, (parsec_tiled_matrix_t *)&A, rank, P, nodes/P);
         
             free(sgeneA);
             parsec_data_free(dgeneA);
@@ -1396,9 +1408,8 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
     /* Notify start of kernel calculations */
     if(rank == 0) fprintf(stderr, RED "\nSTART KERNEL CAL:\n" RESET);
 
-    /* Apply kernel function to compute AA = kernel(sqrt(C)) */
-    /* Note: Currently commented out - uncomment to enable kernel computation */
-    //hicma_parsec_sqrt_kernel(parsec,(parsec_tiled_matrix_t *)&C, (parsec_tiled_matrix_t *)AA, radius, add_diag, kernel);
+    /* AA = kernel(sqrt(C)) is not computed here: that step was never enabled
+     * (its JDF, sqrt_kernel.jdf, was removed unused) */
     //parsec_print_cm_sym(parsec, (parsec_tiled_matrix_t *)AA,  nodes, P, Q);
 
     /* Clean up temporary matrices to free memory */

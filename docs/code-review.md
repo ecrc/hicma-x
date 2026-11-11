@@ -35,7 +35,7 @@ Out of scope by instruction: the `TODOs` backlog (merging the Cholesky JDFs, mer
 the `Lapack_to_Tile`/`Tile_to_Lapack` families, hiding the tile size, API redesign,
 Python/Julia bindings, removing hcore, recursive-device fixes, merging the GENOMICS
 macros, making `hicma_parsec_init` usable for external users, restructuring the
-parameter struct, redesigning `tensor_gemm`, memory register vs. allocate). Also kept
+parameter struct, redesigning `tensor_gemm` (done later on request, section 11), memory register vs. allocate). Also kept
 by maintainer decision: separate CUDA and HIP `BODY` sections in the JDFs, the single
 runtime-decision GPU GEMM function, and static (pre-factorization) decisions in kinds
 8 and 9. These are recorded in section 6 where they came up.
@@ -1159,9 +1159,9 @@ CHECKSOLVE && GENOMICS` vs `#if PREDICTION || CHECKSOLVE`, the climate emulator'
 
 | Item | Why deferred |
 |---|---|
-| Merging the Cholesky JDFs (70-85% identical) and the HCORE two-step GEMM block pasted 20× across the TLR JDFs | TODO backlog; task-graph rewrite |
+| Sharing more code among the Cholesky JDFs, each of which stays: kind 10 with kind 5 (about 500 shared code lines), kinds 6 and 7 with kind 2 (about 500, among them the FP64 copy of the HCORE two-step GEMM) | the mixed-precision low-rank CPU GEMM has been shared since the tenth pass (section 13), whose merge of kinds 5, 8 and 9 into one JDF was reverted on request; the rest needs the per-GEMM runtime decisions (kind 10) or the sparse task graphs (kinds 6, 7) folded in, with results to compare at scale |
 | Merging the `Lapack_to_Tile`/`Tile_to_Lapack` family (9 JDFs) | TODO backlog |
-| GENOMICS macro consolidation, params restructure, public/internal header split, API redesign, hcore removal, Python/Julia, tensor_gemm redesign | TODO backlog |
+| GENOMICS macro consolidation, params restructure, public/internal header split, API redesign, hcore removal, Python/Julia | TODO backlog (the tensor_gemm redesign was done on request, section 11) |
 | Single-source CUDA/HIP kernels (D12) | cannot be validated on AMD hardware here; documented with the drift table |
 | CPU kernel de-duplication (D13), CPU/GPU runtime policy alignment (D6) | body rewrites with numerical consequences; need GPU and CPU result comparisons at scale |
 | TERMINATE/sink-task races (B4, C2) | never observed; task-graph change in nine JDFs with a `PARSEC_DEBUG_PARANOID` validation recipe |
@@ -1415,3 +1415,188 @@ Checked and fine: the dense FP64 Cholesky matches DPLASMA on CPU and is
 faster on the A100; RelWithDebInfo and Release builds run at the same speed;
 only the sequential MKL reaches the binaries although a submodule's BLAS
 search also finds the threaded one; the submodules clone anonymously.
+
+## 11. Seventh pass: the GPU GEMM variants, `--tensor_gemm` (2026-11-08, on request)
+
+**Diagnosis.** `--tensor_gemm` encoded mutually exclusive choices (the GEMM
+variant of FP16 tiles) as independent bits, with two bits (0x1, 0x2) that
+did nothing. Nothing checked the value, and each GEMM body read the bits on
+its own: the low-rank GEMMs and the kind-3 band kernel decided "convert C to
+FP16", "type of C" and "compute type" from three different bits; the dense
+FP16 GEMM read a per-tile copy (`decisions_gemm_gpu`) that the adaptive
+decisions filled with a hard-coded 0x8 and no TF32. Measured on the A100:
+
+| Value | Kind 3 | Kind 5 |
+|---|---|---|
+| `0x3` (no variant), `0x18` (two) | residual 43, exit 1 with `--check`, silent without | abort mid-run |
+| `0x20`, `0x40` (BF16) | residual 43 | correct (BF16 implemented there) |
+| `0x10` with `--adaptive_decision` and low-rank tiles | | NaNs in HCORE, segfault: the low-rank GEMMs kept C in FP16, the dense GEMMs of the same tile read it as FP32 |
+| `0x80` | | exited 0 without factorizing (the return value of `hicma_parsec_potrf` was ignored) |
+
+**Design** (the direction of `TODOs` item 12):
+
+- `--tensor_gemm_hp` names the variant of the FP16 tiles, `--tensor_gemm_sp`
+  FP32 or TF32 for the FP32 tiles. `--tensor_gemm` stays as the combined form
+  (0.1.0's values, the `R-LO` column); the new options override its parts.
+- One check in `hicma_parsec_init` refuses malformed values and every
+  variant a path does not implement; `hicma_parsec_potrf` refuses 0x80 and
+  `hicma_parsec_trmm_New` BF16, both like other invalid parameters.
+- The GEMM bodies take operand, C and compute types from one variant,
+  `HICMA_FP16_GEMM(params)`; the static and both adaptive decisions write that
+  variant and TF32 into `decisions_gemm_gpu`.
+- The default computes as before: the validation matrix is identical.
+
+**Independent review** of the change (a separate agent given the code and
+the contract, not these conclusions), confirmed by runs where possible:
+
+1. BF16 with `--datatype_convert 2`: the FP16 tiles it sends were read as
+   BF16, residual 84. Refused.
+2. The TRMM drivers call `parse_arguments` and `hicma_parsec_params_init`
+   but not `hicma_parsec_params_check`, so they skipped the merge and the
+   check: `--tensor_gemm_hp 0x80` was ignored by the one path implementing
+   it. The merge and the value check moved into `parse_arguments`; the
+   rules that depend on the kind stay in `hicma_parsec_params_check`.
+3. FP8 C (kind 8, GPUs of compute capability 8.9 or more) under 0x10: the
+   low-rank GEMMs kept it in FP16, the FP8 GEMMs read it as FP32. The
+   low-rank GEMMs now keep only an FP16 C in FP16. Not run here (A100).
+4. `ENABLE_TF16_A16_B16_C16_OP16=1` gives some tiles 0x10 per tile while the
+   low-rank GEMMs read the global variant. They now read the C tile's
+   `decisions_gemm_gpu` like the dense GEMMs.
+5. A rank-0 low-rank operand skips its update, and with it the conversion of
+   C to FP16 or back under 0x10. Refused after compression when a low-rank
+   tile has rank 0.
+6. Kind 10 without `--adaptive_decision_runtime` uses the dense GEMMs and
+   accepts every variant (the rule was too strict). Error messages name the
+   option that is wrong.
+
+**Found in round 2** (two ranks), then root-caused on request: a static FP16
+band with low-rank tiles failed on the GPU in kinds 1 and 5, with every
+variant and with 0.1.0's code, as a segfault inside cuBLAS's host-side
+heuristics (at a different GEMM from run to run), NaNs in HCORE's QR, or a
+wrong result (residuals 10 to 59). A per-tile comparison of L with the dense
+reference factor showed the first wrong tiles to be the FP16 tiles whose
+first update has both operands low-rank, (6,4) and (7,4) at NT=8 with a band
+of 4; the passing adaptive runs had FP16 tiles, but none with such an
+update. In the FP16 branch of `hicma_parsec_core_gemm_denseC_lrA_lrB_gpu`
+the low-rank B was converted with the code of the dense-B function: a full
+mb x nb tile, as FP32 unless the tile was `DENSE_DP`, so a `LOW_RANK_DP` B's
+U and V were read as FP32 and past their buffer. It is converted as U and V
+of rank Brank now, like A and like the FP64 and FP32 branches. Every layout
+that failed passes, kinds 1 and 5, one and two ranks, with 0x8, 0x10 and
+TF32 (residuals 4.3e-5 to 1.7e-4); the temporary refusal is removed. The
+same refusal covered FP8 bands with low-rank tiles, which had a second bug,
+found on the H100 (section 12).
+
+**Not changed**: the `MASK_*` names and values (installed header); the TRMM's
+numerics (FP16 compute for FP16 C whatever the variant, except 0x80);
+`ENABLE_TF16_A16_B16_C16_OP16`; the legacy compute-type argument of the
+kind-3 band kernel's `cublasGemmEx`; TF32 stays ignored where the FP32 GEMMs
+do not take it (kind 3, run-time decisions, the TRMM, HIP).
+
+## 12. Eighth pass: the H100, and two more rounds (2026-11-09, on request)
+
+1. **FP8 operands read as FP64 in the low-rank GEMMs.** On hexane's H100
+   (FP8 on), kind 8 with an FP8 band and low-rank tiles gave wrong results
+   or crashed. FP8 tiles are stored and sent as FP32, like SP and HP tiles
+   (`decision_make_send.jdf`, the D2S conversion, and the TRSM, SYRK and
+   send-size code already say so), but thirteen conditions in the low-rank
+   GEMMs (the CPU low-rank-C bodies of five kernels, and
+   `hicma_parsec_core_gemm_denseC_lrA_denseB_{cpu,gpu}`) converted a dense
+   operand from FP32 only when it was SP or HP. They now include DENSE_FP8.
+   A tree built before the change gives residuals of 1.5e-2 and 3.6e-2 (or a
+   crash) on the layouts that give 1.6e-5, 4.9e-5 and 1.8e-4 after it.
+2. **FP8 numerics.** A static FP8 band close to the diagonal makes the test
+   matrix indefinite: dense layout, FP8 from tile distance 3 to 6, `info` >
+   0 and residual 60 to 75; from distance 8 on, 1.2e-4 to 9e-6; with
+   `--adddiag 100`, 3.3e-5 from distance 3. The residual degrades smoothly
+   with the distance and the breakdown is reported, so this is the precision,
+   not a defect; with low-rank tiles the NaNs reach HCORE, whose QR aborts.
+   Documented (`TESTS.md`, `RELEASE.md`); CTest `gpu_tlr_fp8_band` uses
+   `--adddiag 100`.
+3. **Documentation audit** by a separate agent against the code: 21
+   findings, 20 confirmed and fixed (option defaults of `--P`, stale case
+   counts, the kinds table, refusals described as "at start-up" that happen
+   later, the HIP and multi-GPU validation scope, the commit list); one did
+   not hold (the default lookahead of a dense GPU run is 1, not NT, set in
+   `hicma_parsec_params_check`). `scripts/test_CI.sh` gained the eight CTest
+   cases added since it was last changed.
+4. **Performance.** No per-task device-wide synchronization or allocation in
+   the GPU hot paths (kind 10's per-GEMM norm read already uses a private
+   stream, by design). Lookahead and tile size moved the time within the
+   noise on the A100 (section 5.13 of release-readiness); no default changed.
+5. **A complete test on hexane** (H100, V100, both, two ranks; release-readiness
+   section 5.14) found no defect. Two silent cases now print a note on rank
+   0: `--gpus` above the usable GPUs (or on a build without GPU support), and
+   processes of a node starting more worker threads than it has cores.
+
+## 13. Tenth pass: code structure, several GPUs (2026-11-10, on request)
+
+A scan for runs of 25 or more identical code lines (comments and blank lines
+dropped) found 8,013 of the 30,775 code lines of `src/` in such runs, nearly
+all in the Cholesky kernels. After this pass: 4,177 of 26,879.
+
+1. **Kinds 5, 8 and 9 were one kernel in three copies.** Kind 8
+   (`potrf_L_dense_mp_gpu_fp8.jdf`) was kind 5 plus the FP8 branches of the
+   TRSM send and of the GEMM size, minus stochastic rounding; kind 9
+   (`..._fp8_sp.jdf`) was kind 8 with FP32 diagonal types. Every difference
+   is a function of the precision decisions, so `potrf_L_dense_mp_gpu.jdf`
+   now runs the three kinds: it has the FP8 branches, the type of a diagonal
+   flow comes from the tile's decision (`DIAG_ADT`), and the diagonal is
+   converted for sending only when it is FP64 (`DIAG_CONVERT`). The two
+   JDFs, their wrappers and their copies of the datatype functions are
+   deleted. The copies cost work and had drifted: the FP8 fix of section 12
+   had to be made in each of them, and the FP8 arena of kind 5 had another
+   size than kind 8's.
+   `--enable_stochastic_rounding` now works for kinds 8 and 9 without FP8
+   GEMMs (it was refused); with FP8 GEMMs and in kind 10 it stays refused.
+   **Reverted on request (2026-11-11):** kinds 8 and 9 run their own JDFs
+   again, restored from before this pass with items 2 to 4 applied (the
+   shared low-rank CPU GEMM, no FP8 pool, the one placement rule); kind 5's
+   JDF is back to its own precision types, and kinds 8 to 10 refuse
+   stochastic rounding again.
+2. **The CPU GEMM into a low-rank tile was pasted in five kernels** (kinds
+   1, 5, 8, 9, 10; 665 lines each, both the dense-B and the low-rank-B case).
+   It is `hicma_parsec_core_gemm_lrC_lrA_denseB_cpu` and
+   `hicma_parsec_core_gemm_lrC_lrA_lrB_cpu` in `hicma_parsec_core.c`, next to
+   the dense-C functions that were already there. The copies differed in one
+   place: kind 1's did not count its datatype conversions, so
+   `Number_of_Datatype_Conversions` of kind-1 runs was too small (48 and 89
+   where 169 conversions happen in the two matrix cases that show it).
+3. **Dead code found on the way:** a pool for FP8 work tiles, created and
+   destroyed by kinds 8, 9 and 10 and never used (also left out of the
+   restored kinds 8 and 9).
+4. **GPU tile placement had four rules, and the warm-up a fifth.** Kinds 1
+   and 2 placed by global column (`n % gpus`), kinds 3 and 4 by row inside
+   the band and by `(n*NT+m) % gpus` outside, kind 5 by row (by `n/P` with
+   low-rank tiles), kinds 8 to 10 on the `gpu_rows x gpu_cols` grid; the
+   warm-up, which stages the tiles before the factorization and has to agree
+   with it, used kind 5's rule for kinds 1 to 4. Rules on global indices
+   leave GPUs nearly without tiles when the process grid shares a factor
+   with the GPU count. Measured on leconte with two ranks of four GPUs: under
+   the rule of kinds 3 and 4 (2 x 1 process grid), two GPUs of a rank ran
+   61 % of its GPU tasks and the other two 10 %; under the rule of kinds 1
+   and 2 (1 x 2 grid), 30 % against 2.4 %. Kind 5's `n/P` has the same
+   property on a 1 x 2 grid. `hicma_parsec_gpu_of_tile` is now the one rule,
+   on the tile's position among the tiles of its rank (`m/P`, `n/Q`): the
+   grid for a dense matrix, by column when only a band is dense. The same
+   two cases then give 16 to 20 % and 8 % per GPU. An interleaved comparison
+   of the candidate rules in one binary (release-readiness, section 5.17)
+   decided the choice: the grid is 1 to 10 % faster than by row or by column
+   for the dense layouts; for a dense band among low-rank tiles the rules do
+   not differ beyond the run-to-run spread, and by column is kept because it
+   reaches every GPU whatever the band width.
+5. **GPUs that cannot all read each other** (an 8-GPU server whose
+   cross-socket pairs have no NVLink): PaRSEC then copies the output of every
+   GPU task to host memory, since it cannot tell which GPU reads it next
+   (`parsec_gpu_task_update_pushout`, upstream policy). On leconte that is
+   90 GB instead of 6 GB for a dense N=40960 and four times the run time on
+   four GPUs taken across the sockets; all eight GPUs are slower than four
+   linked ones. Not a HiCMA-X defect and not changed here; rank 0 now says so
+   and names the remedy (`nvidia-smi topo -m`, `CUDA_VISIBLE_DEVICES`).
+6. **Several ranks on one node, each with its own GPUs,** are slower than
+   one process with all of them (leconte, dense N=40960: 1.05 s with one
+   process on four GPUs; 4.7 s with two ranks of four GPUs, 3.9 s with eight
+   ranks of one). The time goes to the path GPU, host, MPI, host, GPU between
+   ranks; pinned arenas and the shared-memory transport do not change it.
+   Documented in `TESTS.md`; one process per node is the recommendation.
+

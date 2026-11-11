@@ -19,9 +19,10 @@ Configurations that compute whole bands in single or half precision (kinds 3,
 4, 9, and `--adaptive_decision` runs at a tolerance of 1e-8 or tighter) reach
 the accuracy of that precision, not an FP64-level `fixedacc`; pass the bound
 you expect them to meet, for example `--check_tol 1e-6` for a single-precision
-band. The registered CTest cases use 1e-7 for the `--adaptive_decision` runs
+band. The registered CPU cases use 1e-7 for the `--adaptive_decision` runs
 (their residual is 6e-9 to 1.1e-8 depending on the BLAS library) and 1e-6 for
-the single/half-precision band kinds. `--check 1` roughly doubles the run time (dense reference factorization)
+the single-precision band; the GPU cases with FP16, BF16 or TF32 GEMMs use
+1e-5 to 1e-3, about ten times their measured residuals (`tests/CMakeLists.txt`). `--check 1` roughly doubles the run time (dense reference factorization)
 and uses two extra copies of the matrix.
 
 The mixed-precision TRMM driver `testing_trmm_mp --check 1` compares against
@@ -68,14 +69,15 @@ cd build && HICMA_GPUS=1 ../scripts/test_CI.sh
 `HICMA_CLIMATE_DATA` points the climate emulator case at its input directory
 (skipped when unset), `HICMA_MESH_FILE` at the SARS-CoV-2 mesh (default: the
 copy in `stars-h/`). The two-rank cases use `HICMA_MPIRUN -n 2` (default:
-`mpirun --oversubscribe`, else `srun` inside a Slurm allocation as on Frontier,
+`mpirun --oversubscribe` with Open MPI or plain `mpirun` with another MPI,
+else `srun` inside a Slurm allocation as on Frontier,
 else they are skipped); `HICMA_MPIRUN=skip` runs the single-rank cases only.
 On a HIP build the GPU cases of kinds 1 to 4 are skipped (CUDA bodies only).
 
 ### The validation matrix
 
 `scripts/validation_matrix.sh <build_dir> <label> [cpu|gpu] [out_dir]` runs
-the release validation matrix (30 CPU cases, 45 with `gpu`): every Cholesky
+the release validation matrix (31 CPU cases, 50 with `gpu`): every Cholesky
 kind, the TRMM, the sparse paths, single- and two-rank runs, all with
 `--check 1`. It writes `results_<label>.tsv` (exit code, residual,
 factorization time, GEMM precision counts) and one log per case. The results
@@ -143,10 +145,25 @@ CUDA build; see `BUILD.md`.
 - `--kind_of_cholesky 10` (runtime decisions) is selected by
   `--adaptive_decision_runtime 1` and forces a dense band.
 - Kinds 1 to 4 have CUDA bodies only; on HIP they run on the CPU (`--gpus 0`).
-- `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the TRMM,
-  not for kinds 8 to 10, and not together with FP8 GEMMs.
-- `--tensor_gemm 0x80` (FP16 C, FP32 accumulation) is implemented in the TRMM
-  only.
+- AMD GPUs (gfx90a) flush FP16 subnormals (|x| < 6.1e-5) to zero in their
+  FP16 GEMMs. Adaptive decisions put small entries in FP16, so on AMD GPUs
+  pass `--tensor_gemm_hp 0x20` (BF16) when every tile is dense: at N=30720 an
+  adaptive kind-5 run gives 1.0e-5 in FP16 and 1.2e-8 in BF16 for
+  `--fixedacc 1e-8`. A HIP run that uses FP16 tiles prints how many. Kind 10
+  scales its FP16 operands on HIP and is not affected; the HIP builds' CTest
+  cases of adaptive kinds 5, 8 and 9 use 0x20.
+- `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the
+  TRMM, not for kinds 8, 9 and 10.
+- The GPU GEMM variants other than the default are not implemented
+  everywhere ("GPU GEMM variants" below); the drivers refuse the others
+  before the factorization.
+- A static FP8 band (kind 8, `--band_dense_hp` < `--band_dense`) close to
+  the diagonal can make the matrix indefinite: FP8 keeps 3 mantissa bits. On
+  an H100 (problem kind 2, N=8192, NB=512), FP8 from tile distance 3 to 6
+  fails with `info` > 0, from distance 8 on the residual is 1e-4 to 1e-5,
+  and `--adddiag 100` makes distance 3 work (3.3e-5). With low-rank tiles
+  the breakdown reaches HCORE as NaNs and aborts the run. `--adaptive_decision`
+  places FP8 from the tile norms instead.
 - `--datatype_convert 2` needs GPUs.
 - On CPUs other than the A64FX (Fugaku), FP16 tiles are emulated: they model
   the accuracy of half precision, without a speed-up.
@@ -165,9 +182,14 @@ CUDA build; see `BUILD.md`.
 | 5 | `DENSE_MP_GPU` | default: dense or banded, static or adaptive precisions, low-rank off-band | CPU, CUDA, HIP |
 | 6 | `SPARSE_TLR_DP_GENERAL` | TLR Cholesky over the sparsity pattern (`--sparse 1`) | CPU |
 | 7 | `SPARSE_TLR_DP_BALANCE` | kind 6 with load-balanced GEMM distribution (`--sparse 2`) | CPU |
-| 8 | `DENSE_MP_GPU_FP8` | kind 5 with a static FP8 band (compute capability ≥ 8.9) | CUDA, HIP (no FP8) |
-| 9 | `DENSE_MP_GPU_FP8_SP` | kind 8 with every tile at FP32 or lower | CUDA, HIP (no FP8) |
+| 8 | `DENSE_MP_GPU_FP8` | kind 5 with a static FP8 band (compute capability ≥ 8.9) | CPU, CUDA, HIP (FP8 only on CUDA with compute capability ≥ 8.9; FP16 elsewhere) |
+| 9 | `DENSE_MP_GPU_FP8_SP` | kind 8 with every tile at FP32 or lower | CPU, CUDA, HIP (as kind 8) |
 | 10 | `DENSE_MP_GPU_FP8_ADAPTIVE` | GEMM precisions decided at run time from the operand norms (`--adaptive_decision_runtime 1`) | CPU, CUDA, HIP |
+
+Kinds 8 and 9 have their own kernels, `src/kernels/potrf_L_dense_mp_gpu_fp8.jdf`
+and `potrf_L_dense_mp_gpu_fp8_sp.jdf`: kind 5's (`potrf_L_dense_mp_gpu.jdf`)
+with FP8 branches, and for kind 9 FP32 diagonal tiles, since kind 9 has no
+FP64 tile.
 
 ## Problem kinds (`--kind_of_problem`)
 
@@ -181,7 +203,7 @@ CUDA build; see `BUILD.md`.
 | 5 | ed-3d-sin | electrodynamics, 3-D |
 | 6 | md-3d-virus | RBF mesh deformation, virus mesh (`--mesh_file`) |
 | 7 | md-3d-cube | RBF mesh deformation, cube |
-| 8 | matern-2d | Matérn (needs GSL) |
+| 8 | matern-2d | Matérn (kinds 8 to 13 need GSL) |
 | 9 | space-time-matern-2d | space-time Matérn |
 | 10 | space-time-matern-real-2d | space-time Matérn on real locations |
 | 11 | space-time-matern-real-exageo-2d | ExaGeoStat variant |
@@ -194,6 +216,34 @@ For kinds 0, 1, 5, 6 and 7 the STARS-H kernel places `--adddiag` on the
 diagonal itself; for the others HiCMA-X adds it after generation. Either way
 the shift is applied once and the reference matrix of `--check` carries it too.
 
+## GPU GEMM variants (`--tensor_gemm_hp`, `--tensor_gemm_sp`)
+
+`--tensor_gemm_hp` chooses how the GPU computes the GEMMs of FP16 tiles, and
+`--tensor_gemm_sp 0x4` runs those of FP32 tiles in TF32 (default 0x2, FP32).
+`--tensor_gemm`, the 0.1.0 option, sets both in one value: one FP16 variant
+plus 0x4 for TF32; its 0x1 and 0x2 change nothing, so the default `0xb`
+means 0x8 in FP32. The two new options override its parts. Values with no
+FP16 variant or several (`--tensor_gemm 0x3`, `0x18`), and variants a path
+does not implement, are refused before the factorization (most at start-up).
+
+| `--tensor_gemm_hp` | A, B | C | Compute | Implemented in |
+|---|---|---|---|---|
+| 0x8 (default) | FP16 | FP32 | FP32 | everywhere |
+| 0x10 | FP16 | FP16 | FP16 | every Cholesky kind, not with `--adaptive_decision_runtime`, and on GPUs not when a low-rank tile has rank 0; the TRMM (same as 0x8 there) |
+| 0x20 | BF16 | FP32 | FP32 | dense layout (`--band_dense` ≥ NT), kinds other than 3, not with `--datatype_convert 2` or `--adaptive_decision_runtime`; recommended on AMD GPUs; adaptive decisions then use BF16's epsilon |
+| 0x40 | BF16 | BF16 | FP32 | as 0x20 |
+| 0x80 | FP16 | FP16 | FP32 | the TRMM only |
+| `--tensor_gemm_sp 0x4` | FP32 GEMMs in TF32 | | | kinds 1, 2, 4, 5, 8, 9, 10; ignored in kind 3, with `--adaptive_decision_runtime`, in the TRMM and on HIP |
+
+The TRMM keeps C in FP32 with `--accumulation_fp32` and in FP16 otherwise,
+and computes in FP16 except with 0x80. Measured on one A100 (kind 5, N=8192,
+NB=1024, FP64/FP32/FP16 bands of 2/2/4 tiles), ||LL^T-A||/||A||: 8.5e-7 with
+0x8, 2.3e-5 with 0x10, 6.7e-6 with 0x20, 1.0e-4 with 0x40; an FP64/FP32 band
+of 2/6 tiles gives 5.1e-8 in FP32 and 5.1e-6 with TF32. Factorization times
+at N=30720 on the A100, FP64/FP32 bands of 2/2 tiles and the rest FP16:
+0.70 s (0x8), 0.66 s (0x10), 0.66 to 0.69 s (0x20), 0.77 s (0x40); an FP32
+band instead: 0.90 s, 0.56 s with TF32 (FP64 throughout: 1.05 s).
+
 ## Options
 
 Generated from the option table in `src/core/hicma_parsec_internal.c`.
@@ -204,7 +254,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 |---|---|---|
 | `--cores` | int | Number of compute threads per process (default: number of physical cores) |
 | `--gpus` | int | Number of GPUs per process (default: 0, CPU only) |
-| `--P` | int | Rows (P) in the PxQ process grid (default: NP) |
+| `--P` | int | Rows (P) in the PxQ process grid (default: the squarest grid, P >= Q) |
 | `--Q` | int | Columns (Q) in the PxQ process grid (default: NP/P) |
 | `--grid_rows` | int | Same as --P |
 | `--grid_cols` | int | Same as --Q |
@@ -252,11 +302,13 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--radius` | double | Radius of influential nodes |
 | `--order` | int | No, Morton, or Hilbert ordering (0, 1, or 2, respectively) |
 | `--density` | double | Density of sphere packing for rbf application. Use -1 for random distribution |
-| `--tensor_gemm` | int | Bitmask of GEMM compute modes: 0x1=FP64, 0x2=FP32, 0x4=TF32, 0x8=TF16 A16_B16_C32_OP32, 0x10=TF16 A16_B16_C16_OP16, 0x20=BF16 A16_B16_C32_OP32, 0x40=BF16 A16_B16_C16_OP16, 0x80=TF16 A16_B16_C16_OP32 |
+| `--tensor_gemm_hp` | int | GPU GEMMs of the FP16 tiles, one of: 0x8=FP16 A and B, FP32 C and compute (default); 0x10=FP16 A, B, C and compute; 0x20=BF16 A and B, FP32 C and compute; 0x40=BF16 A, B and C, FP32 compute; 0x80=FP16 A, B and C, FP32 compute (TRMM only) |
+| `--tensor_gemm_sp` | int | GPU GEMMs of the FP32 tiles: 0x2=FP32 (default), 0x4=TF32 |
+| `--tensor_gemm` | int | Both in one value (0.1.0): a --tensor_gemm_hp variant, plus 0x4 for TF32; 0x1 and 0x2 are accepted and ignored (default: 0xb). --tensor_gemm_hp and --tensor_gemm_sp override its parts |
 | `--datatype_convert` | int | Convert datatype: 0=receiver convert always, 1=sender convert always (only in DENSE_MP_BAND), 2=adaptive |
-| `--band_size_termination` | double | Band size auto-tuning termination on GPU, default 3.0 |
+| `--band_size_termination` | double | --auto_band on CPUs: widen the dense band while the TLR operations of the next band times this factor exceed the dense ones (default 0.67); with GPUs the factor comes from the GPU/CPU performance model and this value is ignored |
 | `--left_looking` | int | Modified left-looking Cholesky (row) |
-| `--enable_stochastic_rounding` | int | Stochastic rounding for the down-conversions (0 or 1); not with FP8 GEMMs |
+| `--enable_stochastic_rounding` | int | Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10 |
 | `--nruns` | int | Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse |
 | `--accumulation_fp32` | int | TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1) |
 | `--time_slots` | int | Time slots in kernels |
@@ -281,7 +333,8 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
    is faster.
 2. Set `--cores` to the number of cores minus one when a core is needed for
    communication.
-3. Choose a process grid as square as possible (`--P`), with P ≤ Q.
+3. Choose a process grid as square as possible (`--P`), with P ≤ Q; without
+   `--P` the drivers take the squarest grid with P ≥ Q.
 4. The tile size has to be tuned per problem and machine; for dense problems a
    quick scan of a few sizes is enough.
 5. Suggested `--maxrank`: 150 for `--kind_of_problem 2`, 500 for 3, NB/2 for 4,
@@ -296,11 +349,21 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
    `--map-by ppr:1:package:pe=<cores per socket>` (Open MPI 5 refuses a
    binding that spans sockets). With two processes on a two-socket, 36-core
    node, a TLR factorization at N=16384 takes 11.5 s with the default binding
-   and 1.04 s with `--map-by ppr:1:package:pe=18`.
+   and 1.04 s with `--map-by ppr:1:package:pe=18`. Rank 0 also warns when the
+   processes of its node start more worker threads than it has cores
+   (`--bind-to none` with several processes per node: 1.28 s in that case).
 7. A GPU build runs on the CPU unless `--gpus` is given (rank 0 says so when
    GPUs are visible). The dense FP64 Cholesky at N=30720 runs at 9.2 Tflop/s
    on one A100 (`--gpus 1 --NB 1024`) and at 1.3 Tflop/s on the node's 36 CPU
    cores (`--NB 512`).
+   On one MI250X GCD (Frontier) the dense FP64 Cholesky at N=30720 runs at
+   13.1 Tflop/s (DPLASMA: 9.9), an FP64/FP32 band of 2/2 tiles with the rest in
+   BF16 (`--band_dense_dp 2 --band_dense_sp 4 --tensor_gemm_hp 0x20`) at 18.3;
+   one process drives several GCDs with `--gpus n` (0.74 s on 1, 0.26 s on 8).
+   With Cray MPICH, remote data goes through host memory unless
+   `MPICH_GPU_SUPPORT_ENABLED=1` is set and the GTL library is linked
+   (`scripts/machines/install_frontier.sh`); bind one rank per GCD with
+   `srun -c 7 --gpus-per-task=1 --gpu-bind=closest`.
 8. `--nruns n` factorizes the same matrix n times only in the dense layout
    (`--band_dense` ≥ NT) without `--check`, `--auto_band`, `--adaptive_memory`
    or `--sparse`, where A is regenerated between runs. Elsewhere a later run
@@ -311,3 +374,26 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
    (N³/3) divided by the factorization time. For TLR and mixed-precision runs
    it is an equivalent rate that can exceed the machine's peak;
    `Operation_counts` reports the operations performed.
+10. GPUs of different generations in one run go at the pace of the slowest:
+   the tiles are split evenly. On a node with an H100 and a V100, the dense
+   FP64 Cholesky at N=30720 took 0.53 s on the H100 alone, 2.3 s on both with
+   one process per GPU, and 4.7 s on both in one process; keep the fastest
+   GPU with `CUDA_VISIBLE_DEVICES`. On the H100, NB=2048 was 5 % faster than
+   1024 at that size (18.5 to 19.4 Tflop/s against 17.5 to 18.2).
+11. DPLASMA's `testing_dpotrf`, a natural reference, uses every visible GPU
+   unless given `-g 0`.
+12. Several GPUs in one process (`--gpus n`) scale when the GPUs can read
+   each other's memory directly. On a node with eight V100s (NVLink within
+   each socket's four GPUs, some pairs across the sockets), the dense FP64
+   Cholesky at N=40960, NB=1024 takes 3.7 s on one GPU, 1.95 s on two and
+   1.06 s on four linked ones (DPLASMA: 4.1, 2.4 and 1.3 s). When some pair
+   of the GPUs in use is not linked, PaRSEC copies the output of every GPU
+   task back to host memory (90 GB instead of 6 GB in this run): two GPUs of
+   each socket take 4.3 s, all eight 2.4 s. Rank 0 says so at start-up;
+   `nvidia-smi topo -m` shows the links, and `CUDA_VISIBLE_DEVICES` selects
+   a linked set.
+13. On one node, one process with all the GPUs is faster than one rank per
+   GPU or per socket: the same factorization takes 4.7 s with two ranks of
+   four GPUs and 3.9 s with eight ranks of one, because tiles that move
+   between ranks go from the GPU to host memory, through MPI, and back.
+   Use several ranks to span nodes, not the GPUs of a node.

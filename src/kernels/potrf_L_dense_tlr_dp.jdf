@@ -120,7 +120,7 @@ BODY
     /* GPU data placement optimization: advise runtime to place data on preferred GPU device */
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     if( nb_cuda_devices > 0 ) {
-        int g = gpu_load_tlr( m, n, nb_cuda_devices );  /* Select GPU based on load balancing */
+        int g = hicma_parsec_gpu_of_tile( m, n, params_tlr );
         parsec_advise_data_on_device( _f_A->original,
                                     cuda_device_index[g],
                                     PARSEC_DEV_DATA_ADVICE_PREFERRED_DEVICE );
@@ -1088,14 +1088,6 @@ BODY
         parsec_private_memory_push( p_work, p_elem_work );
         int Crank_new = ((int*)Cr)[0];
         if(DEBUG_INFO) printf("Cr value in DGEMM (%d, %d, %d): %d\n", m, n, k, ((int *)Cr)[0]);
-
-        if(0) printf("HCORE_dgemm( %d, %d, %d )\n\t( %s, %s, %d, %d, %d, %f, A(%d,%d)[%p], %d-%d, A(%d,%d)[%p], %d-%d, %f, A(%d,%d)[%p], %d-%d)\n",
-                m, n, k,
-                dplasma_lapack_const( PlasmaNoTrans ),  dplasma_lapack_const( PlasmaTrans ),
-                tempmmu, tempmmv, descA->mb,
-                -1.0, m, k, Au, ldamu, ldamv,
-                n, k, Bu, ldanu, ldanv,
-                1.0, m, n, Cu, ldamu, ldamv);
 
         /* Pass Cr value to size */
         if(params_tlr->send_full_tile == 1){

@@ -16,17 +16,17 @@ and the genomics (kernel ridge regression) applications.
 - A release-quality pass over the existing code: the correctness check is
   binding and drives the exit code, the diagonal shift is applied once, several
   memory-safety bugs in initialization and the file readers are fixed, the
-  installed package is usable, and the ten Cholesky wrappers share one
-  implementation. The full list is in `CHANGELOG.md`; the review that led to it
-  is in `docs/code-review.md`.
+  installed package is usable, and the Cholesky wrappers share one
+  implementation. The full list is in
+  `CHANGELOG.md`; the review that led to it is in `docs/code-review.md`.
 
 ### Supported configurations
 
 | Configuration | Status in 0.2.0 |
 |---|---|
 | Linux x86_64, CPU only (OpenBLAS or MKL, LAPACKE, Open MPI or MPICH) | tested (CI, 1 and 2 ranks) |
-| Linux x86_64 + CUDA 12 (A100; H100 for FP8) | tested on one A100 (1 and 2 ranks sharing it); H100 FP8 results from the development of this release are in `PR` history, not re-run here |
-| Linux + ROCm 6 (HIP, gfx90a) | compiles; not run on AMD hardware for this release |
+| Linux x86_64 + CUDA 12 (A100, V100; H100 for FP8) | tested on one A100 (1 and 2 ranks sharing it), one 8-A100 node (1 to 8 ranks), one H100 (FP8; 1 and 2 ranks) and one 8-V100 node (1 to 8 GPUs in one process, 2 and 8 ranks) |
+| Linux + ROCm 6 (HIP, gfx90a) | tested on Frontier: one MI210 (CTest 35 / 35) and one MI250X node (CTest 42 / 42 with the two-rank cases, `test_CI.sh`, the GPU validation matrix; 1 to 8 GCDs in one process, two ranks with one GCD each or sharing one); kinds 1 to 4 run on the CPU |
 | Fugaku (`ON_FUGAKU`), macOS, Windows | not supported |
 
 Requirements: CMake 3.21, a C11/C++17 compiler, a Fortran compiler (BLAS/LAPACK
@@ -38,11 +38,22 @@ GPU builds (`90a` architecture needs 12.0); GSL optional (Matérn kernels).
 - The Cholesky drivers require `N` to be a multiple of `NB` (rejected at
   start-up). The TRMM supports partial tiles.
 - Cholesky kinds 1 to 4 have CUDA bodies only; on HIP they run on the CPU.
+- AMD GPUs (gfx90a: MI210, MI250X) flush FP16 subnormals (|x| < 6.1e-5) to
+  zero in their FP16 GEMMs, and adaptive decisions put small entries in FP16:
+  an adaptive kind-5 run at N=30720 gave 1.0e-5 for `--fixedacc 1e-8`. Pass
+  `--tensor_gemm_hp 0x20` (BF16, FP32's exponent range; 1.2e-8) on AMD GPUs
+  when every tile is dense; HIP runs that use FP16 tiles say so at start-up.
+  The run-time decision (kind 10) scales its FP16 operands and is not
+  affected. Low-rank (TLR) layouts have no BF16 variant and keep FP16.
   Kind 3 with a half-precision band runs on GPUs only (the CPU bodies have no
   half path; without GPUs the single-precision band is widened to the matrix).
-- `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the TRMM,
-  not for kinds 8 to 10 and not together with FP8 GEMMs.
-- `--tensor_gemm 0x80` is a TRMM-only mode; `--datatype_convert 2` needs GPUs.
+- `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the
+  TRMM, not for kinds 8, 9 and 10.
+- `--tensor_gemm` variants other than 0x8 are not implemented on every path
+  (`TESTS.md`, "GPU GEMM variants"); `--datatype_convert 2` needs GPUs.
+- A static FP8 band near the diagonal can make the matrix indefinite (the
+  factorization reports `info` > 0; with low-rank tiles HCORE aborts on the
+  NaNs). Keep it away from the diagonal or use `--adaptive_decision`.
 - In runtime-decision mode the CPU GEMM keeps FP16 updates into an FP32 tile in
   FP64 while the GPU GEMM keeps FP32; CPU-only and GPU runs of kind 10 therefore
   differ in their storage precisions (results are within tolerance in both).
@@ -56,12 +67,16 @@ GPU builds (`90a` architecture needs 12.0); GSL optional (Matérn kernels).
 ### Validation
 
 `docs/release-readiness.md` records what was built and run for this release:
-CPU, CUDA (A100) and HIP (compile only) configurations, the CTest suite, the
+CPU, CUDA (A100, H100, V100) and HIP (MI210, MI250X on Frontier) configurations, the CTest suite, the
 validation matrix (`scripts/validation_matrix.sh`), the install consumer and a
 before/after timing comparison.
 
 ### Upgrading from 0.1.0
 
+- With a BF16 GEMM variant (`--tensor_gemm_hp 0x20` or `0x40`) the adaptive
+  decisions use BF16's epsilon instead of FP16's, so fewer tiles go to BF16
+  and `--fixedacc` is met; such runs differ from 0.1.0 and earlier 0.2.0
+  snapshots.
 - New: `hicma_parsec_matrix_sum` (mixed-precision checksum). The build-time
   switches of `hicma_parsec_internal.h` (`PRINT_RANK`, `DEBUG_INFO`,
   `WORKLOAD_BALANCE`, ...) are set with `-DNAME=value` in `CMAKE_C_FLAGS`
@@ -114,10 +129,38 @@ before/after timing comparison.
   parameter summary starts with the version.
 - The set-up notes (band sizes, lookahead, memory layout, FP16 emulation,
   tile-size advice) print only with `--verbose 1`. New notes: GPUs visible
-  but `--gpus 0`; a TLR kind (1, 2) with every tile dense; a launcher binding
-  that leaves the processes of a node half of its cores or fewer.
+  but `--gpus 0`; `--gpus` above the usable GPUs (or on a build without GPU
+  support), which runs with what there is; a TLR kind (1, 2) with every tile
+  dense; a launcher binding that leaves the processes of a node half of its
+  cores or fewer, or starts more worker threads than it has cores.
 - `--left_looking` < 0 and BF16 GEMMs with low-rank tiles exit with status 1
   (they exited 0).
+- New `--tensor_gemm_hp` (GPU GEMM variant of the FP16 tiles) and
+  `--tensor_gemm_sp` (FP32 or TF32). `--tensor_gemm` sets both: one FP16
+  variant (0x8, 0x10, 0x20, 0x40 or 0x80), plus 0x4 for TF32; 0x1 and 0x2
+  are accepted and ignored, so the values 0.1.0 handled correctly keep their
+  meaning, except with `--adaptive_decision` (below). Refused
+  at start-up: no variant or several (0.1.0 gave wrong results in kind 3 and
+  aborted mid-run in kind 5), BF16 with low-rank tiles or in kind 3 (wrong
+  results), a variant other than 0x8 with `--adaptive_decision_runtime`
+  (ignored before), 0x80
+  in the Cholesky (exited 0 without factorizing), BF16 in the TRMM.
+  `--adaptive_decision` uses the chosen variant and TF32; it always used 0x8
+  without TF32, and with 0x10 its dense and low-rank GEMMs disagreed on the
+  type of C (NaNs, then a crash). The TRMM drivers now read
+  `--tensor_gemm_hp` and check the value too. Also refused: BF16 with
+  `--datatype_convert 2` (wrong results), and 0x10 when a low-rank tile has
+  rank 0.
+- GPU runs of kinds 1 and 5 with a static FP16 band and low-rank tiles
+  (`--band_dense_sp` < `--band_dense` < NT) return correct results; 0.1.0
+  gave wrong results (residuals 10 to 59) or crashed. So do kind-8 runs with
+  an FP8 band and low-rank tiles on GPUs with FP8 (residual 1.5e-2 before).
+  Results of such runs change.
+- With several GPUs every kind places its tiles by one rule (the GPU grid for a dense
+  matrix, by column for a dense band), which changes timings, not results;
+  rank 0 prints a note when the GPUs in use cannot all read each other
+  directly. `Number_of_Datatype_Conversions` of kind-1 runs is larger: the
+  conversions of its low-rank GEMMs were not counted.
 
 ## 0.1.0
 

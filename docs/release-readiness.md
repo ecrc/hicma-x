@@ -5,8 +5,9 @@ Branch `qinglei/release-cleanup`, 2026-11-07. Base: `main` at `6e987e3`
 per-item status: `docs/release-improvement-plan.md`; user-facing notes:
 `RELEASE.md`, `CHANGELOG.md`.
 
-Nothing has been tagged, pushed or merged. Those three steps need the
-maintainer's authorization (section 7).
+Nothing has been tagged or merged; the branch is pushed for ecrc/hicma-x#13.
+Tagging, the GitHub release and the merge need the maintainer's authorization
+(section 6).
 
 ## 1. Recommendation
 
@@ -22,6 +23,30 @@ SONAME `libhicma_parsec.so.0`.
 
 ## 2. Commits on the branch
 
+- `02fa12c` Documentation: kinds 8 and 9 keep their own JDFs in TODOs and the deferred items
+- `b817e7a` Kinds 8 and 9 on their own kernels again
+- `91a64f0` Remove the prototype of a deleted function and comments naming removed ones
+- `a7ecff1` One kernel for kinds 5, 8 and 9; shared low-rank CPU GEMM; one GPU tile placement rule
+- `1d74b4c` Update dplasma: parsec rebased on ICLDisco master 2c16c652e
+- `c658f96` Cray MPICH without GPU support: no intra-node single copy for HIP runs
+- `a67bb1b` Cray MPICH without GPU support: keep remote transfers in host memory
+- `931c41b` AMD GPUs: BF16 for the adaptive low-precision tiles, chosen with --tensor_gemm
+- `5c0874b` HIP: set every BLAS/solver handle up before the factorization
+- `34acdce` Frontier pass: machine scripts, launcher, HIP test coverage, check output
+- `cc40906` HIP: scale the FP16 operands of the run-time-decision GEMM
+- `94c5b62` Documentation: the complete hexane test (H100, V100, both, two ranks)
+- `e9e998f` Notes for a capped --gpus and for oversubscribed cores
+- `7ac56e1` Documentation: choosing OpenBLAS next to MKL; the fresh-clone and OpenBLAS checks
+- `570ec75` CMake: translate BLA_VENDOR=OpenBLAS for STARS-H and HCORE
+- `c2aef96` Documentation: the H100 pass, the FP8 fix, and a documentation audit
+- `64a88d1` Low-rank GEMMs: an FP8 operand is stored as FP32, like SP and HP
+- `89bcd89` Documentation for the FP16-band fix: root cause, results, limitation removed
+- `c1456ff` Fix FP16 tiles with low-rank x low-rank updates on GPUs: convert the low-rank B as U and V
+- `348bca8` release-readiness: round 3 (fresh clone, install, CI, performance); variant timings in TESTS.md
+- `3fd5cda` Documentation for the GPU GEMM variants and rounds 1 and 2
+- `317e171` GPU GEMM variants: --tensor_gemm_hp and --tensor_gemm_sp, one checked variant
+- `070c85a` release-readiness: record the decision to keep the --gpus and TLR band defaults
+- `d5a519a` Documentation for the external-user pass
 - `4560e88` External-user pass: --nruns crash, help defaults, summary line, performance notes
 - `c912875` Documentation for the BLAS fixture and the CI hardening
 - `35b1007` Check the BLAS for concurrent calls before the HiCMA tests; harden CPU CI
@@ -79,13 +104,15 @@ SONAME `libhicma_parsec.so.0`.
 - `4eca4c3` Apply --adddiag once for the STARS-H kernels that already carry it
 - `0c76e56` Make the correctness check binding and add --check_tol
 
-(This documentation commit follows.) Each commit is self-contained in intent;
+Each commit is self-contained in intent;
 the trees that were built and tested are the one after the documentation
 commit `8f7cb5e` (section 5.3), the one after the CI fixes (section 5.5), the
 one after the third pass (`ec39832`; sections 4, 5.1, 5.2, 5.6 and 5.7) and the
 final one, which includes the Frontier commits `6e01e6b` to `d6bf679`
-(section 5.8: CTest on CPU and CUDA, kind 3 on 2 ranks; the validation matrix
-was not rerun after the third pass).
+(section 5.8: CTest on CPU and CUDA, kind 3 on 2 ranks); the validation
+matrix was rerun after each later pass (sections 5.9 to 5.13, 5.16 and
+5.17), identical to the third pass on the A100; `a7ecff1` is the tree of
+section 5.17, and `b817e7a` the tree of section 5.18.
 Intermediate commits were not built individually.
 
 ## 3. Validation environment
@@ -95,10 +122,10 @@ Intermediate commits were not built individually.
 | Machine | 1 node, 2 x Intel Xeon Gold 6140 (72 hardware threads), 1 x NVIDIA A100-PCIE-40GB (compute capability 8.0, driver 580.65.06) |
 | Compilers / tools | GCC 11.5.0, CMake 3.30.5, Ninja; CUDA 12.6 (nvcc 12.6.77); ROCm 6.4 `hipcc` (compile only, no AMD GPU) |
 | Libraries | Open MPI 5.0.5, Intel MKL 2024.2 (BLAS/LAPACKE), GSL present |
-| Submodules | dplasma `3553b25a` (ICLDisco master + stage-in fix), parsec `5cd761f6` (4.0.2411-244), hcore `78028a59`, stars-h `5d98f2c2` |
+| Submodules | dplasma `ae43716e` (ICLDisco master + stage-in fix + parsec update), parsec `557a710f4` (4.0.2411-249: ICLDisco master `2c16c652e` + 8 fork commits), hcore `78028a59`, stars-h `5d98f2c2` |
 | CPU tree | `-DCMAKE_BUILD_TYPE=Release -DHICMA_PARSEC_HAVE_CUDA=OFF -DDPLASMA_PRECISIONS="s;d" -DPARSEC_DIST_SHORT_LIMIT=1` |
 | CUDA tree | same plus `-DHICMA_PARSEC_HAVE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80` |
-| HIP tree | same plus `-DHICMA_PARSEC_HAVE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx90a`, compile only |
+| HIP tree | same plus `-DHICMA_PARSEC_HAVE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx90a`, compile only here; built and run on Frontier with `install_frontier.sh` (section 5.15) |
 
 The baseline for every "before" number is the same configuration built from
 `6e987e3` in a separate worktree (CUDA tree) and from the branch point before
@@ -122,6 +149,9 @@ reproducible with `scripts/validation_matrix.sh`).
 
 ### 5.1 CTest
 
+This table is the third pass's; the cases added later and the final counts
+are in sections 5.12 and 5.13.
+
 | Tree | Command | Result |
 |---|---|---|
 | CPU | `ctest -L hicma -LE gpu --output-on-failure` | 25 / 25 passed (18 single-rank, 7 two-rank) on methane, and 25 / 25 in an AddressSanitizer build |
@@ -130,8 +160,8 @@ reproducible with `scripts/validation_matrix.sh`).
 Every registered case runs with `--check 1`; the mixed-precision cases state
 their accepted bound with `--check_tol` (1e-6 for the SP band on CPU, 1e-5
 with a half-precision band on GPU, 1e-4 with FP16 accumulation, 1e-7 for the
-adaptive and runtime-decision kinds). The two-rank GPU cases share the
-single A100 and pass `--mca device_cuda_memory_use 30`.
+adaptive and runtime-decision kinds). The two-rank GPU cases of the
+validation matrix share the single A100 and pass `--mca device_cuda_memory_use 30`.
 
 ### 5.2 Validation matrix
 
@@ -269,15 +299,19 @@ multi-GPU measurement was possible on this machine.
 
 ### 5.4 Not validated
 
-- HIP execution (compile only).
-- More than one node, more than one GPU per node, GPUs with compute capability
-  8.9 or higher (real FP8 arithmetic).
+- HIP on AMD GPUs other than gfx90a (MI210 and MI250X ran, section 5.15), and
+  more than one MI250X node. The changes of sections 5.17 and 5.18 (shared
+  low-rank CPU GEMM, placement rule, kinds 8 and 9 on their own kernels
+  again) compile for gfx90a but were not run on AMD GPUs.
+- More than one node. (Several GPUs per node: guyot, section 5.6; FP8 on an
+  H100: section 5.13.)
 - The climate emulator driver (`testing_climate_emulator`): compiled in every
   configuration, not run (needs the external data set).
 - The genomics drivers: see section 4; not run (data files).
 - The Fugaku (`ON_FUGAKU`) build.
-- The machine build scripts on their machines: only `install_icl.sh` was run
-  as written (methane); the others were configured on methane with their
+- The machine build scripts on their machines: only `install_icl.sh`
+  (methane, section 5.8) and `install_frontier.sh` (Frontier, section 5.15)
+  were run as written; the others were configured on methane with their
   modules stubbed, and the Fugaku and Shaheen scripts not at all (section 5.8).
 - The intermediate commits individually (only the final tree).
 
@@ -322,8 +356,8 @@ in both jobs:
   `CMAKE_INSTALL_RPATH_USE_LINK_PATH` are set for `hicma_parsec` and the
   drivers; reproduced and verified locally by linking the consumer with
   `--enable-new-dtags` and running it with only the BLAS directory on
-  `LD_LIBRARY_PATH` (CPU and CUDA prefixes). CMake does not record MKL's
-  directory, so a BLAS outside the system paths still needs `LD_LIBRARY_PATH`.
+  `LD_LIBRARY_PATH` (CPU and CUDA prefixes). CMake did not record MKL's
+  directory then; the second pass records it (`719bd2c`, section 5.6).
 
 Re-validation after these commits: CPU, CUDA and HIP trees build; CPU `ctest`
 20 / 20; CUDA-tree `ctest` 30 / 30; install consumers from both prefixes
@@ -588,8 +622,8 @@ CI on `c912875` passed (AMD EPYC 7763 runner, pthread OpenBLAS).
 
 On the A100, mixed precision (`--adaptive_decision 1`) reached 9.6 Tflop/s
 and the runtime decision (kind 10) 9.3; the FP64 GEMMs already run on the
-tensor cores. Lookahead 0 was 2 % faster than the default (1) on one GPU, in
-two runs each; not changed on one configuration.
+tensor cores. A later study of lookahead and tile size (section 5.13) found
+their effect within the run-to-run noise; no default changed.
 
 **Found and fixed** (`code-review.md` section 10):
 
@@ -625,6 +659,632 @@ After the changes: CTest 26 / 26 (CPU) and 40 / 40 (CUDA); the validation
 matrix (31 CPU and 50 GPU-tree cases) is identical to the third pass in exit
 codes, residuals and GEMM precision counts; the HIP tree builds.
 
+### 5.12 Seventh pass: GPU GEMM variants, then three rounds of checks (methane)
+
+`--tensor_gemm` redesigned (`code-review.md` section 11): `--tensor_gemm_hp`
+and `--tensor_gemm_sp`, one check at start-up, one variant read by every GEMM
+body. Before the change, on one A100: kind 3 gave residual 43 with `0x3`,
+`0x18`, `0x20` and `0x40`; kind 5 aborted mid-run with `0x3` and `0x18`;
+adaptive TLR with `0x10` segfaulted. After it, those values are refused at
+start-up (the adaptive TLR case passes, 2.2e-5), and the variants measure as
+in `TESTS.md` ("GPU GEMM variants").
+
+**Round 1** (regression): CTest 27 / 27 (CPU) and 45 / 45 (CUDA), with the
+new cases; the validation matrix identical to the third pass, so the default
+computes as before. Every option form checked: `--tensor_gemm_hp` and
+`--tensor_gemm_sp` override the parts of `--tensor_gemm`, invalid values are
+refused with the option named; on the CPU, where the variants do not apply,
+valid values pass and refused ones are refused alike.
+
+**Round 2** (robustness, and an independent review of the change by a
+separate agent, `code-review.md` section 11):
+
+- The review found five more paths where the variant was unchecked or two
+  GEMMs disagreed. Confirmed by runs and fixed: BF16 with
+  `--datatype_convert 2` (residual 84, now refused); the TRMM drivers skipped
+  the value check and ignored `--tensor_gemm_hp 0x80` (the merge moved into
+  `parse_arguments`); FP8 C under 0x10 (kind 8, compute capability 8.9 or
+  more, not run here); the `ENABLE_TF16_A16_B16_C16_OP16` build switch;
+  rank-0 operands under 0x10. Two of its notes did not hold: FP8 is decided
+  after kind 10 is set, and `--datatype_convert 2` in kinds 1 and 4 gave the
+  residuals of `--datatype_convert 0` (8.5e-7, 9.1e-7). Its note that
+  `hicma_parsec_params_init` checks the HIP kinds before `--auto_band`
+  changes the kind needs an AMD GPU.
+- Two ranks sharing the GPU (`--map-by ppr:1:package:pe=18`, 20 % of the
+  device memory each): kinds 3, 4, 5 and 10 with every variant they
+  implement, adaptive dense and TLR, and the TRMM with 0x80, 0x8 and 0x10
+  plus `--accumulation_fp32` all pass `--check`; the refused values exit 1
+  with the message.
+- Found: a static FP16 or FP8 band with low-rank tiles fails on GPUs in kinds
+  1 and 5 (segfault in cuBLAS, or residual 59), also with 0.1.0's code;
+  FP64 allocation does not avoid it, adaptive decisions do. First refused
+  before the factorization, then root-caused and fixed (below).
+- AddressSanitizer build: CTest 27 / 27 (CPU). CTest 27 / 27 (CPU) and
+  46 / 46 (CUDA); the validation matrix identical to the third pass; the HIP
+  tree builds.
+
+**Round 3** (the pushed result, from outside): a fresh clone of `3fd5cda`
+built as `README.md` says, with CUDA, passes `ctest -L hicma` 46 / 46; the
+installed tree builds `tests/install_consumer`, whose drivers pass with
+`LD_LIBRARY_PATH` unset (`--tensor_gemm_hp 0x20` included) and print
+`HiCMA-X 0.2.0, revision v0.1.0-130-g3fd5cda`. CI passed on `3fd5cda`.
+Performance at N=30720, two runs each, against the sixth pass (section
+5.11): one A100, FP64 9.3 and 9.1 Tflop/s (9.2), adaptive 9.5 and 9.5
+(9.6), kind 10 9.1 and 9.0 (9.3); 36 CPU cores, FP64 1.36 and 1.35
+(1.31-1.34), TLR 1.08 s (1.10 s): unchanged within noise, with the node's
+load average at 50 to 230 from other jobs. The variants on the A100 (FP64
+and FP32 bands of 2 tiles, the rest FP16): 0.70 s with 0x8, 0.66 s with
+0x10, 0.66 to 0.69 s with 0x20, 0.77 s with 0x40; an FP32 band instead takes
+0.56 s with TF32 and 0.90 s without.
+
+**The FP16-band failure, root-caused** (on request): a debug build with the
+refusal disabled crashed inside cuBLAS's host-side heuristics at a different
+GEMM from run to run; at N=4096 the result was deterministically wrong
+(residual 22 at every `--fixedacc`, ranks not growing), and a per-tile
+comparison with the dense reference factor put the first wrong tiles at the
+FP16 tiles whose first update is low-rank x low-rank. The FP16 branch of
+`hicma_parsec_core_gemm_denseC_lrA_lrB_gpu` converted that low-rank B as a
+dense tile (`code-review.md` section 11). With B converted as U and V, every
+failing layout passes: residuals 1.8e-5 to 7.9e-5 at `--fixedacc 1e-4`
+(FP32 band 2.1e-5, the same layout on the CPU 3.5e-5), 1.7e-4 with 0x10,
+two ranks equal to one, kind 1 equal to kind 5. The refusal is removed and
+CTest runs the layout in kinds 5 and 1 (`gpu_tlr_hp_band`,
+`gpu_tlr_mp_hp_band`). CTest 27 / 27 (CPU) and 47 / 47 (CUDA), the
+validation matrix identical to the third pass, AddressSanitizer 27 / 27, the
+HIP tree builds.
+
+### 5.13 Eighth pass: the H100, and two more rounds (hexane, methane)
+
+**hexane, H100 PCIe (compute capability 9.0, FP8 on)**, a tree built with the
+default architectures (70 80 90 90a), run inside the user's SLURM allocation
+with only the H100 visible:
+
+- CTest 48 / 48 and `scripts/test_CI.sh` 48 passed, 1 skipped (47 / 47 before
+  the FP8 case was added); the GPU validation matrix (50 cases) passes, twice
+  with identical results; the TRMM with 0x80 and 0x8 passes.
+- FP8 is used: dense static FP8 band 8.4e-7 with 1 FP8 GEMM (`--fp8 0`: 0),
+  kind 10 7.5e-9 with 3; two ranks sharing the H100 give the one-rank
+  residuals.
+- Found and fixed: FP8 operands read as FP64 by the low-rank GEMMs
+  (`code-review.md` section 12): before, residual 1.5e-2, 3.6e-2 or a crash;
+  after, 1.6e-5, 4.9e-5, 1.8e-4. The FP16-band fix of section 5.12 holds on
+  the H100 (4.4e-5).
+- FP8 numerics: a static FP8 band from tile distance 3 to 6 makes the test
+  matrix indefinite (`info` > 0, residual 60 to 75), from distance 8 on it
+  passes (1.2e-4 to 9e-6), `--adddiag 100` restores distance 3 (3.3e-5).
+  Documented, not a defect.
+
+Performance on the H100 (N=30720, NB=1024, bound to NUMA node 0, two runs):
+
+| Case | Time | Rate |
+|---|---|---|
+| DPLASMA `dpotrf -g 1` | 0.64 s | 11.1 to 12.1 Tflop/s |
+| kind 5 FP64 | 0.53 to 0.54 s | 17.8 to 18.1 |
+| kind 5 adaptive | 0.58 s | 16.6 to 16.8 |
+| kind 8 adaptive | 0.59 s | 16.3 to 16.4 (`--fp8 0`: 15.4 to 16.2) |
+| kind 10 run-time decisions | 0.67 to 0.71 s | 13.6 to 14.3 |
+| kind 5 FP16 band (0x8) | 0.48 to 0.54 s | 17.8 to 20.3 |
+| kind 5 FP32 band with TF32 | 0.40 to 0.41 s | 23.6 to 24.3 |
+
+On both GPUs the FP32 band with TF32 is the fastest; kind 10 pays for its
+per-GEMM decisions where FP64 GEMMs are as fast as on the H100.
+
+**Round 1** (checks on methane): CTest 27 / 27 (CPU) and 48 / 48 (CUDA,
+with `gpu_tlr_fp8_band`, which runs FP16 there), the validation matrix
+identical to the third pass, `scripts/test_CI.sh` 48 passed and 1 skipped
+(the climate data set), the HIP tree builds.
+
+**Round 2** (performance and release consistency): no device-wide
+synchronization or allocation in per-task GPU code; on the A100, lookahead
+(0, 1, 2) and tile size (1024, 2048) moved the dense time within the noise
+(up to 10 % between repeats at a load average of 15), so no default changed.
+A documentation audit against the code found 21 statements to fix; 20 were
+confirmed and corrected (section 12 of `code-review.md`). A fresh clone of
+`c2aef96` (MKL, CUDA, README quick start) passes CTest 48 / 48, installs, and
+its consumer drivers pass with `LD_LIBRARY_PATH` unset. Against OpenBLAS
+0.3.28 on the same node, `-DBLA_VENDOR=OpenBLAS` stopped the configure step
+in STARS-H's find module, which names it `Open`; with the translation added
+to the top-level CMake, every component links OpenBLAS only and CTest passes
+48 / 48 (CUDA) with `OPENBLAS_NUM_THREADS=1`, the thread-safety check
+included.
+
+### 5.14 A complete test on hexane (H100 and V100)
+
+`7ac56e1` on hexane (2 x Xeon Silver 4309Y, 16 cores; GPU 0 an H100 PCIe on
+NUMA node 0, GPU 1 a V100 16 GB on node 1), inside the user's SLURM
+allocation, a tree built with the default architectures.
+
+**Correctness**
+
+| Configuration | CTest | `test_CI.sh` | Validation matrix | Other |
+|---|---|---|---|---|
+| H100 alone | 48 / 48 | 48 passed, 1 skipped | 50 / 50 | |
+| V100 alone (no FP8, no BF16 tensor cores) | 48 / 48 | | 50 / 50 | BF16, TF32, FP16 band with low-rank tiles, kind 8 (FP16 there) pass |
+| both GPUs, one process (`--gpus 2`) | | | | kinds 5 (FP64, adaptive), 10, 3, 2 (TLR), 8, FP16 band with low-rank tiles, the TRMM pass; FP8 off with its note |
+| two ranks, one GPU and its NUMA node each | | | | kinds 5, 10, FP16 band with low-rank tiles, adaptive TLR with 0x10, the TRMM pass |
+
+**Performance** (two runs each; ranges)
+
+| Case | HiCMA-X | DPLASMA |
+|---|---|---|
+| H100, dense FP64, N=30720, NB=1024 | 0.53 to 0.55 s (17.5 to 18.2 Tflop/s) | 0.64 to 0.65 s (9.3 to 12.0) |
+| H100, same, NB=2048 | 0.50 to 0.52 s (18.5 to 19.4) | |
+| H100, FP32 band with TF32 | 0.37 to 0.41 s (23.5 to 26.2) | |
+| V100, dense FP64, NB=1024 | 1.64 to 1.65 s (5.9) | 1.77 s (4.9) |
+| V100, FP16 band | 0.71 to 0.73 s (13.3 to 13.6) | |
+| H100 + V100, two ranks | 2.28 to 2.30 s | 2.44 to 2.49 s |
+| H100 + V100, one process | 4.70 to 4.75 s | 3.61 to 3.75 s (`-g 2`) |
+| 16 CPU cores, dense FP64, N=20480, NB=512 | 7.77 to 7.79 s (0.37) | 7.74 to 7.77 s (0.37, `-g 0`) |
+| 16 CPU cores, TLR, N=30720 | 2.0 s | |
+
+A first CPU comparison was void: DPLASMA's `testing_dpotrf` uses every
+visible GPU unless given `-g 0`. Mixed GPUs go at the pace of the V100 in
+both libraries (the tiles are split evenly); the H100 alone is four times
+faster. On one GPU at N=30720 the dense FP64 Cholesky beats TLR (0.53 s
+against 1.64 s): the low-rank updates run on the 8 cores of the NUMA node.
+
+**Ease of use**, as a new user: the no-argument run, `--help` (77 options,
+the 10 kinds), the `README.md` example, the notes for `--gpus 0` and for a
+TLR kind with every tile dense, the messages for a misspelled option, `N %
+NB`, invalid `--tensor_gemm` values and `--left_looking -1` all behave. Two
+gaps, fixed: `--gpus 4` with one usable GPU ran on one without a word, and
+two processes each taking all 16 cores (`--oversubscribe`) went unnoticed.
+Both print a note on rank 0 now; checked on methane and hexane, and CTest
+still passes (27 / 27 and 48 / 48 on methane, 48 / 48 on the H100).
+### 5.15 Ninth pass: Frontier, HIP on MI210 and MI250X (two rounds)
+
+**Environment.** OLCF Frontier. The login node has one AMD Instinct MI210
+(gfx90a, 64 GB); compute nodes have four MI250X (eight GCDs, gfx90a), used
+through the debug queue. PrgEnv-amd 8.6.0 (amdclang/amdflang 6.2.4), ROCm
+6.2.4, Cray MPICH 8.1.31, OpenBLAS 0.3.30, CMake 3.31.11, Ninja 1.13.2. The
+tree was built with `scripts/machines/install_frontier.sh` as written (the
+first run of a machine script on its machine after methane's `install_icl.sh`);
+a fresh recursive clone of the committed tree builds the same way in 2m48s.
+
+**Round 1: review, first HIP GPU runs.** Two independent reviews of the 27
+commits since `d6bf679` found no wrong-result defect in the source and these
+build, script and documentation problems, all fixed (`34acdce`): the machine
+scripts took a CMake option as the build directory; the
+`--band_size_termination` help gave a wrong default; CHANGELOG and two other
+places still said a BLAS outside the system paths needs `LD_LIBRARY_PATH`; the
+headers said version 1.0.0; the launchers passed Open MPI's `--oversubscribe`
+to any `mpirun`; `potrf_autoband_3d` ran only in `test_CI.sh`; `--tensor_gemm_sp
+0x4` ran FP32 silently on HIP; the kind-5 and kind-8 GPU cases were registered
+for CUDA only. The first HIP GPU CTest run (MI210) passed 26 of 28: kind 10
+(`gpu_runtime_decision`, `gpu_runtime_admem`) gave 1.3e-6 where the A100 gives
+1.0e-8. A hipBLAS test showed why: `hipblasGemmEx` with FP16 operands returns
+exactly 0 for entries around 1e-5 on gfx90a, which flushes FP16 subnormals
+(|x| < 6.1e-5) to zero; `HIPBLAS_GEMM_FLAGS_FP16_ALT_IMPL` does not change it.
+Kind 10 picks FP16 when ||A||·||B|| is small, so its FP16 operands are scaled
+by powers of two from their norms on HIP (`cc40906`): 1.5e-8, and 9.1e-11
+with `--sigma 1e-4` (was 2.5e-7; CPU 1.9e-13). After round 1: CTest 35 / 35 on
+the MI210 (21 CPU, 14 GPU; the kind-5 and kind-8 cases now run on HIP with the
+A100's residuals).
+
+**Round 2: re-review, MI250X node, performance.** A review of the round-1
+commits found an undefined cast for norms below 1e-304 (fixed in
+`cc40906`). On the MI250X node `gpu_dense_adaptive` failed (2.8e-5); on the
+MI210 it failed in 1 of 30 runs (1.9e-6), depending on which GEMMs ran on the
+GPU. It is the same flush in the static FP16 tiles of kinds 5, 8 and 9: at
+N=30720 the 98 FP16 tiles of an adaptive kind-5 run give 1.0e-5 for
+`--fixedacc 1e-8` on both GPUs, deterministically; the same tiles in BF16
+(`--tensor_gemm_hp 0x20`) give 1.2e-8. By the maintainer's decision
+(section 7, item 8) `--tensor_gemm` keeps choosing and the default stays FP16;
+HIP runs with FP16 tiles say so, the adaptive decisions use BF16's epsilon with
+a BF16 variant, and the HIP builds' adaptive GPU tests use 0x20 (`931c41b`).
+With `--sigma 1e4` the default nugget (0.1) no longer regularizes the matrix
+and an adaptive run at N=30720 is indefinite in FP16 and BF16 alike; this is
+not specific to AMD GPUs.
+
+The first factorization of a GPU run was slow on AMD GPUs: rocBLAS and
+rocSOLVER set a handle up at its first call, and HiCMA-X has four handles per
+stream. At N=8192 on the MI210 the first factorization took 0.52 s and the
+next ones 0.055 s (DPLASMA 0.126 s, then 0.060 s); the handles are now set up
+at start-up (`5c0874b`) and the first factorization takes 0.058 s. On a
+MI250X GCD, N=30720, NB=1024, one run per process, two processes per case:
+
+| Case | Before (s) | After (s) | After (Tflop/s) |
+|---|---|---|---|
+| DPLASMA `testing_dpotrf -g 1` | 0.96 | 0.98 | 9.9 |
+| kind 5 FP64 | 1.36 | 0.74 | 13.1 |
+| kind 5 adaptive, FP16 tiles | 1.66 to 1.76 | 0.67 | 14.4 |
+| kind 5 adaptive, BF16 tiles (0x20) | | 0.68 | 14.2 |
+| kind 10 run-time decisions | 1.85 to 1.94 | 0.87 | 11.1 |
+| FP64/FP32 bands 2/2, rest FP16 | 1.54 to 1.61 | 0.51 | 18.4 |
+| same, rest BF16 (0x20) | | 0.53 | 18.3 |
+| FP64 band 2, rest FP32 | 1.36 to 1.42 | 0.61 | 15.9 |
+
+One process over several GCDs (FP64, N=30720): 1.39 s on 1, 1.40 s on 2 and
+1.95 s on 8 before; 0.74, 0.42, 0.28 and 0.26 s on 1, 2, 4 and 8 after (BF16
+adaptive: 0.69, 0.38, 0.27, 0.24 s). N=61440, NB=2048 on 8 GCDs: 0.91 s,
+85 Tflop/s. The residual of the BF16 adaptive run at N=30720 is 1.16e-8 for
+`--fixedacc 1e-8` (FP16: 1.0e-5), the growth with N of section 5.6.
+
+Two-rank GPU runs with one GCD per rank aborted in Cray MPICH at the first
+transfer (`process_vm_readv: Bad address`): PaRSEC sends from GPU memory, which
+Cray MPICH reads only with `MPICH_GPU_SUPPORT_ENABLED=1` and its GTL library.
+Under Cray MPICH without GPU support HiCMA-X now keeps remote transfers in host
+memory (`a67bb1b`); that was not enough, since GPU runs allocate their host tiles
+with `hipHostMalloc`, which Cray MPICH's intra-node single copy cannot read
+either, so HiCMA-X also sets `MPICH_SMP_SINGLE_COPY_MODE=NONE` when it
+initializes MPI there (`c658f96`). With the GTL library preloaded and
+`MPICH_GPU_SUPPORT_ENABLED=1` the same runs passed before these changes.
+
+| Run on an MI250X node, final commit unless noted | Result |
+|---|---|
+| `scripts/test_CI.sh`, one GCD, two-rank cases through `srun` (`a67bb1b`) | 41 passed, 2 skipped (kinds 1 to 4 on GPUs; climate data) |
+| `scripts/validation_matrix.sh ... gpu` (`a67bb1b`) | 40 of 43 pass; the 3 two-rank cases sharing a GCD aborted (single copy), all 3 pass at the final commit (3.2e-16, 1.5e-8, 4.7e-9) |
+| Fresh clone, `ctest -L hicma` (MPI cases through `srun`, GPU cases on one GCD) | 42 / 42 |
+| Two ranks, one GCD each, no GTL, N=16384: dense, BF16 adaptive, kind 10 | 3.4e-16, 1.1e-8, 8.1e-9 |
+| Two ranks, one GCD each, TLR band 2 / adaptive TLR, N=8192 | 3.9e-9 / 2.8e-5 (the band-2 run hung before) |
+| Two ranks, one GCD each, TRMM N=16384 | passed |
+| Mismatched `--gpus` (rank 0: 1, rank 1: 0) | refused on every rank, no hang |
+| CPU-only tree (same sources) | builds; CTest 21 / 21 |
+
+
+The installed package (`cmake --install`, `tests/install_consumer` built with
+the MPI compiler wrappers) runs on the CPU (1.5e-16), on the MI210 with BF16
+adaptive tiles (8.7e-9) and the conversion test (13 cases).
+
+### 5.16 PaRSEC rebased on ICLDisco master (2026-11-10)
+
+ICLDisco/parsec#814 was merged upstream (`2c16c652e`), with the
+`completed_w2r` fix found here folded in. The fork branch is rebased on it:
+the fork's copies of #814 and its own fix `5cd761f64` are dropped, and the
+eight other fork commits are reapplied. One conflict, in
+`parsec/remote_dep_comm.c`: our "Size eager receives by the declared type"
+adds a `wire` argument to `remote_dep_copy_allocate` and #814 a `pinned`
+out-argument, so the definition and its four call sites take both; the file
+then differs from the old fork tip only by upstream's final #814 lines (an
+`assert` and a fatal message). New upstream besides #814: the termdet
+release/acquire ordering, #835 (DTD) and #840 (a PTG taskpool freed
+without being added to a context, which changes the JDF compiler).
+DPLASMA upstream has nothing new; the fork keeps its stage-in fix
+(dplasma#170 is not merged).
+
+On methane, with every tree rebuilt (CPU, CUDA with sm_80 and with the
+default architectures, HIP):
+
+- PaRSEC's own CTest 205 / 205, including the two new upstream tests.
+- HiCMA CTest 27 / 27 (CPU) and 48 / 48 (CUDA) in three runs. A first run
+  had nine GPU cases in a row fail or abort; the reruns, and the 70
+  GPU-labelled cases (HiCMA and DPLASMA) run on their own, passed. The
+  cause is not established; concurrent use of the GPU is the likely one.
+- The validation matrix (31 CPU and 50 GPU cases) identical to the third
+  pass.
+- DPLASMA's one-GPU low-memory tests pass, and the two-rank eviction
+  reproducer of #814 (`--N 16384 --NB 1024 --band_dense 2`, 400 device
+  blocks) completes in 10 of 10 runs.
+- With the Frontier pass (section 5.15) merged on top, rebuilt and rerun:
+  CTest 28 / 28 (CPU) and 49 / 49 (CUDA), the validation matrix again
+  identical in every case it shares with the third pass, the eviction
+  reproducer 3 of 3, the HIP tree builds.
+- hexane, same combined tree: CTest 49 / 49 on the H100 and 49 / 49 on the
+  V100; DPLASMA's seven low-memory tests pass, the two-GPU ones (`[sd]gemm
+  _2gpu_cuda_lowmem_mpi`, both GPUs) included; FP8 with a static band, with
+  low-rank tiles and in kind 10 passes with FP8 GEMMs used; two ranks (H100,
+  V100) pass. Performance at N=30720 matches section 5.14 within noise:
+
+  | Case | Before the rebase (5.14) | After |
+  |---|---|---|
+  | H100, kind 5 FP64 | 17.5 to 18.2 Tflop/s | 17.9 and 18.4 |
+  | H100, kind 5 adaptive | 16.4 to 16.7 | 16.3 and 16.6 |
+  | H100, kind 10 | 13.7 to 14.2 | 14.3 and 13.2 |
+  | H100, FP32 band with TF32 | 23.5 to 26.2 | 25.8 and 24.2 |
+  | H100, DPLASMA `dpotrf -g 1` | 9.3 to 12.0 | 11.9 and 11.9 |
+  | V100, kind 5 FP64 | 5.9 | 5.88 and 5.86 |
+  | 16 CPU cores, TLR | 2.0 s | 1.95 and 2.02 s |
+
+### 5.17 Tenth pass: code structure and several GPUs (methane, hexane, leconte)
+
+On request: another round of testing and optimization, with leave to redesign
+the code structure. `docs/code-review.md`, section 13, has the findings; this
+section has what was run. leconte is a node with eight V100s (GPUs 0 to 3 on
+socket 0, 4 to 7 on socket 1, NVLink between the GPUs of a socket and for
+some pairs across the sockets).
+
+**What changed.** Kinds 5, 8 and 9 run one kernel (reverted in section 5.18); the CPU GEMM into a
+low-rank tile of kinds 1, 5 and 10 is two functions; one rule places the
+tiles on the GPUs for every kind and for the warm-up; a note says when the
+GPUs in use cannot all read each other directly. `src/` lost 6,076 lines
+(888 added, 6,964 removed).
+
+**Results are unchanged.**
+
+- methane (A100), final tree: CTest 28 / 28 (CPU) and 50 / 50 (CUDA, with
+  the case added in this pass), `scripts/test_CI.sh` 49 passed and 1
+  skipped, the validation matrix 31 / 31
+  (CPU) and 50 / 50 (GPU) with the exit code and residual of the third pass
+  in every case they share. Three kind-1 cases print a larger
+  `Number_of_Datatype_Conversions` (169 where 48 and 89 were printed): kind
+  1's copy of the low-rank GEMM did not count its conversions. Kind 5, old
+  and new, and kind 1, new, give the same counts on the same command lines
+  (169, 169 and, at N=5400, 1335; kind 1 before: 48, 89, 244). The HIP tree
+  builds.
+- hexane: the validation matrix on the H100 and on the V100 is identical to
+  the one recorded before the pass in all 50 cases (three with the counter
+  above). Twelve FP8 and mixed layouts on the H100 give the residuals
+  recorded before to the last digit (static FP8 band 8.431338e-07, kind 9
+  adaptive 3.267401e-07, kind 10 7.459304e-09, FP8 band with low-rank tiles
+  1.577594e-05 and 1.769098e-04, ...); two ranks sharing the H100 and one
+  rank per GPU pass.
+- leconte: eleven layouts (kinds 1, 2, 3, 5, 8, 9, 10; FP64, adaptive,
+  static bands, FP16 band with low-rank tiles, TLR) give the same residual
+  on 1, 4 and 8 GPUs in one process; the four that were also run with two
+  ranks of four GPUs and the two run with eight ranks of one GPU give it
+  there too.
+  CTest 49 / 49 and the GPU matrix 50 / 50 on one V100; the TRMM on four
+  GPUs passes.
+
+**The restructuring costs no time.** The pushed revision (`7d66360`, built in
+a second tree) against the working tree, interleaved, same tile placement;
+medians, seconds:
+
+| Machine, case | Runs | Before | After |
+|---|---|---|---|
+| methane, 36 cores, kind 5 TLR (N=30720, NB=512, band 1) | 5 | 0.590 | 0.602 |
+| methane, 36 cores, kind 1 TLR | 5 | 0.592 | 0.596 |
+| methane, 36 cores, kind 1 adaptive TLR | 5 | 0.485 | 0.471 |
+| methane, 36 cores, kind 5 TLR, band 4 | 5 | 0.733 | 0.719 |
+| hexane, 16 cores, kind 5 TLR (N=30720, NB=1024) | 6 | 1.607 | 1.530 |
+| hexane, 16 cores, kind 1 TLR | 6 | 1.463 | 1.456 |
+| hexane, H100, kind 5 TLR, band 8 | 12 | 1.330 | 1.342 |
+| hexane, H100, kind 5 TLR, band 1 | 6 | 0.955 | 0.940 |
+| hexane, H100, kind 1 TLR, band 4 | 6 | 1.423 | 1.449 |
+| hexane, H100, kind 5 adaptive, dense | 6 | 0.624 | 0.593 |
+| hexane, H100, kind 8 adaptive, dense | 6 | 0.609 | 0.633 |
+| leconte, 4 V100, kind 5 FP64 (N=40960) | 5 | 1.085 | 1.078 |
+| leconte, 4 V100, kind 5 adaptive | 5 | 0.876 | 0.870 |
+| leconte, 4 V100, kind 8 adaptive | 5 | 0.829 | 0.830 |
+| leconte, 4 V100, kind 10 | 5 | 0.635 | 0.639 |
+| leconte, 4 V100, kind 5 TLR, band 8 | 5 | 0.682 | 0.693 |
+
+The ranges of the two columns overlap in every row except hexane's 16-core
+kind 5 (after is 5 % faster in six of six pairs). A first batch of six pairs
+of the H100 band-8 case had medians 7 % apart; the twelve further pairs in
+the table did not confirm it. The two builds also differ by 3 % on code the
+pass did not touch (kind 10, dense, on methane's CPUs: 7.43 and 7.68 s),
+which bounds what such a comparison can resolve.
+
+**Tile placement, measured.** One binary with a temporary switch between the
+rules (removed afterwards), five interleaved runs per rule, four linked
+V100s, N=40960, NB=1024; median and range in seconds:
+
+| Layout | By row | By column | Grid |
+|---|---|---|---|
+| kind 5, FP64 | 1.080 (1.071 to 1.084) | 1.133 (1.101 to 1.188) | **1.065** (1.037 to 1.090) |
+| kind 5, adaptive | 0.872 (0.864 to 0.880) | 0.912 (0.890 to 0.932) | **0.831** (0.820 to 0.843) |
+| kind 3, FP64/FP32 bands of 2/2, rest FP16 | 0.493 (0.490 to 0.498) | 0.488 (0.476 to 0.491) | **0.479** (0.475 to 0.489) |
+| kind 10 | 0.698 (0.677 to 0.701) | 0.652 (0.641 to 0.664) | **0.635** (0.628 to 0.641) |
+| kind 5, TLR, band 8 | 0.709 (0.614 to 0.812) | 0.753 (0.661 to 0.760) | 0.734 (0.710 to 0.769) |
+| kind 1, TLR, band 8 | 0.758 (0.637 to 0.789) | 0.735 (0.637 to 0.781) | 0.678 (0.648 to 0.736) |
+| kind 2, TLR, band 8 | 0.723 (0.659 to 0.746) | 0.715 (0.643 to 0.728) | 0.745 (0.675 to 0.796) |
+| kind 5, TLR, band 1 | | 0.602 (0.566 to 0.613) | 0.585 (0.571 to 0.620) |
+| kind 5, TLR, band 2 | | 0.662 (0.652 to 0.678) | 0.644 (0.636 to 0.685) |
+| kind 5, TLR, band 4 | | 0.662 (0.644 to 0.665) | 0.650 (0.636 to 0.702) |
+| kind 2, TLR, band 2 | | 0.647 (0.633 to 0.672) | 0.658 (0.643 to 0.670) |
+
+The grid is the fastest rule for every dense layout, by 1 to 10 %; the old
+rule of kinds 3 and 4 gave 0.494 s on the third row. With low-rank tiles no
+rule wins: each of the three is fastest for one kind at band 8, and the
+ranges overlap. On two GPUs kind 5 TLR was faster by row (0.623 against
+0.746 s) and kind 1 TLR by column (0.639 against 0.745 s) on the same task
+graph, and one binary with one rule gave 0.65 to 0.78 s for the first of
+these in three runs: this is the spread of the TLR runs, not an effect of
+the rule. By
+column is kept for a dense band because it reaches every GPU at any band
+width: with a diagonal band on four GPUs the grid gave two GPUs twice the
+tasks of the other two (2.6 and 2.8 % against 1.2 and 1.3 % of the rank's
+tasks), by column 1.9 to 2.2 % each. An earlier reading in this pass, "by
+column is up to 15 % faster for TLR", came from two runs per rule and did
+not survive the repetitions.
+
+For kind 5 this changes the dense placement from by row to the grid: 1.4 %
+(FP64) and 5 % (adaptive) faster on four GPUs; kind 3 gains 3 %.
+
+**Ranks whose GPUs were left nearly idle.** Two ranks with four GPUs each,
+share of a rank's GPU tasks per GPU (PaRSEC's device statistics):
+
+| Case | Rule before | Rule now |
+|---|---|---|
+| kind 3, 2 x 1 process grid | 27.9, 4.4, 33.1, 5.4 % | 17.1, 15.7, 19.7, 18.3 % |
+| kind 1 TLR, 1 x 2 process grid | 1.2, 15.0, 1.2, 15.0 % | 8.1, 8.1, 8.1, 8.1 % |
+
+(The rest of the tasks runs on the CPU.) The run times of these two cases
+did not change beyond their spread (2.16 and 2.07 s; 2.05 and 2.14 s): with
+several ranks on one node the time is in the transfers between the ranks,
+below.
+
+**Several GPUs, one process** (leconte, final tree, dense FP64, N=40960,
+NB=1024, three runs): 3.71 to 3.73 s on one GPU (6.1 Tflop/s; DPLASMA
+4.09 s), 1.95 to 1.98 s on two (11.7; DPLASMA 2.43 s), 1.05 to 1.07 s on
+four linked GPUs (21.5 to 21.8; DPLASMA 1.27 s). Mixed precision on four
+GPUs: adaptive 0.83 s, kind 9 adaptive 0.57 s, kind 10 0.63 to 0.64 s,
+FP64/FP32 bands with the rest in FP16 0.49 to 0.52 s. All eight GPUs take
+2.38 to 2.48 s: some pairs are not linked, and PaRSEC then copies the output of
+every GPU task to host memory (`parsec_gpu_task_update_pushout`). Measured
+with the device statistics before the pass: 6.4 GB of 89.7 GB copied out on
+GPUs 0 to 3, all 89.7 GB on GPUs 0, 1, 4, 5, which take 4.25 s; turning the
+direct copies off on GPUs 0 to 3 (`device_cuda_nvlink_mask=0`) gives 4.46 s.
+NUMA binding, interleaved memory and fewer cores change nothing. This is the
+runtime's policy and is not changed here. Rank 0 now prints a note when the
+GPUs in use are not all linked; it appears with eight GPUs and not with
+`CUDA_VISIBLE_DEVICES=0,1,2,3`.
+
+**Several ranks on one node** (same problem, before the pass): two ranks of
+four GPUs 4.7 s, four of two 6.2 to 6.4 s, eight of one 3.9 to 4.2 s, against
+1.06 s for one process with four GPUs. Pinned arenas
+(`--arena_pinned_memory 1`: 5.2, 7.1, 4.35 s) and the shared-memory transport
+alone do not help, and a CPU-only run does not show it (N=20480: 2.87 s with
+two ranks, 2.91 s with one): the time is in the path GPU, host, MPI, host,
+GPU.
+`TESTS.md` recommends one process per node.
+
+**Stochastic rounding for kinds 8 and 9** (undone in section 5.18; they ran kind 5's kernel, which
+implements it): on methane, kind 8 and kind 5 give the same residual with
+it (1.484178e-08 on the A100, 3.483492e-09 on the CPU; 1.144828e-08 and
+3.444675e-09 without), kind 9 gives 2.007399e-07 (1.989370e-07 without), and
+two ranks give the same values. With FP8 GEMMs and in kind 10 it is refused
+at start-up, as before.
+
+**Final tree on the GPU nodes.** After the placement rule and the
+stochastic-rounding change, rebuilt and rerun:
+
+- hexane: the H100 matrix again identical to the one recorded before the
+  pass (50 cases); four FP8 layouts to the last digit; kinds 8 and 9 with
+  stochastic rounding (`--fp8 0`) pass, kind 8 with kind 5's residual
+  (2.537443e-09 adaptive, 1.279413e-06 with static bands); the H100 and the
+  V100 in one process, where the placement rule decides, pass for kinds 1,
+  2, 3, 4, 5, 8, 9 and 10 (ten layouts), and one rank per GPU for kinds 1, 3
+  and 8. H100 at N=30720, two runs: FP64 17.8 and 18.1 Tflop/s, adaptive
+  15.6 and 16.4, kind 8 adaptive 14.3 and 15.7, kind 10 13.9 and 14.2 (before
+  the pass: 17.5 to 18.4, 16.3 to 16.8, 16.3 to 16.4, 13.2 to 14.3; six
+  further runs of the build before the placement change gave 17.8 to 18.6,
+  16.1 to 16.6, 15.1 to 16.5 and 13.1 to 14.4).
+- leconte: thirteen layouts, now with kind 4 and kind 8 with stochastic
+  rounding, give the same residual on 1, 4 and 8 GPUs; seven of them with
+  two ranks of four GPUs (kinds 1, 2 and 3 among them, kind 2 on a 1 x 2
+  process grid) and two with eight ranks of one GPU give it too. The GPU
+  matrix on one V100 is 50 / 50, the TRMM on four GPUs passes.
+- CTest, with the case added in this pass (`gpu_fp8_static_sr`, kind 8 with
+  stochastic rounding): 50 / 50 on the H100, on hexane's V100 and on one of
+  leconte's V100s; 50 / 50 (CUDA) and 28 / 28 (CPU) on methane. The HIP tree
+  builds and registers its 42 cases; it was not run (no AMD GPU here).
+
+### 5.18 Kinds 8 and 9 on their own kernels again (2026-11-11, on request)
+
+**What changed.** `potrf_L_dense_mp_gpu_fp8.jdf`,
+`potrf_L_dense_mp_gpu_fp8_sp.jdf` and their wrappers are back (`b817e7a`),
+taken from `7d66360` (the tree before section 5.17) with the parts of the
+tenth pass that are not the merge: the shared
+low-rank CPU GEMM, `hicma_parsec_gpu_of_tile` for the placement, and no
+unused FP8 work pool. Kind 5's JDF and wrapper lost the merge hunks
+(`DIAG_ADT`, `DIAG_CONVERT`, the FP8 branches, the prediction-mode
+submatrix of kind 9), and the datatype functions, prototypes and dispatch of
+kinds 8 and 9 are back. The restored kernels have no stochastic rounding, so
+kinds 8 to 10 refuse `--enable_stochastic_rounding` again, with one message
+(the separate check for FP8 GEMMs, which suggested `--fp8 0`, is gone: FP8
+GEMMs run only in these kinds). The CTest and `test_CI.sh` case
+`gpu_fp8_static_sr` becomes `gpu_dense_adaptive_sr`, the same stochastic
+rounding through kind 5. Each restored JDF differs from its `7d66360`
+version only in the pool declaration, the placement call and the CPU GEMM,
+whose code is kind 5's.
+
+Also in this round (`91a64f0`): the installed `hicma_parsec_datatype_convert.h`
+no longer declares `parsec_convert_i2s`, whose definition was deleted in
+`bac0083`, and 15 commented-out calls to removed functions are gone.
+
+**Validation.** `build_fp8r` (the restored tree, CUDA 12.6.2, default
+architectures) against `build_rc_h100` (the merged kernel of section 5.17),
+same binaries run in the same session; residuals read through
+`--check_tol 1e-12`.
+
+- methane: CTest 50 / 50 (CUDA, A100) and 28 / 28 (CPU); the validation
+  matrix identical between the two trees in its 50 GPU-mode and 31 CPU-mode
+  cases (exit codes, residuals, GEMM counters); 17 direct comparisons of
+  kinds 8, 9 and 5 (adaptive, static bands, band with low-rank tiles, A100,
+  CPU, two ranks on the A100 and on the CPU) give the same residual and
+  precision counts.
+- hexane: CTest 50 / 50 on the H100 and on the V100; the H100 matrix
+  identical to the merged kernel's (section 5.17) in all 50 cases and, apart
+  from the three kind-1 conversion counters of section 5.17, to the one
+  before the merge; 23 direct comparisons with FP8 GEMMs on (static FP8
+  bands: one FP8 GEMM, residuals 8.431338e-07 and 8.879569e-07; FP8 band
+  with low-rank tiles: 34 and 364 FP8 GEMMs, 1.577594e-05 and 3.263227e-05;
+  `--fp8 0`, `--fp8_scaling 0`, lookahead, two ranks on the H100, H100 and
+  V100 in one process and one rank each) all identical. H100, N=30720,
+  five interleaved pairs, medians merged / own: kind 8 adaptive 0.627 /
+  0.597 s, kind 9 adaptive 0.574 / 0.572 s, kind 8 static bands 0.576 /
+  0.576 s, kind 5 adaptive 0.616 / 0.623 s, kind 5 FP64 0.540 / 0.534 s;
+  every pair of ranges overlaps.
+- leconte: CTest 50 / 50 on one V100; 24 direct comparisons of kinds 8, 9
+  and 5 on 1, 4 and 8 GPUs, two ranks of four GPUs and eight ranks of one
+  GPU all identical. Four GPUs, N=40960, five interleaved pairs, medians
+  merged / own: kind 8 adaptive 0.834 / 0.830 s, kind 9 adaptive 0.566 /
+  0.575 s (1.6 %, under the 3 % by which two builds of identical code
+  differed in section 5.17), kind 5 adaptive 0.843 / 0.833 s.
+- The HIP tree (gfx90a, methane) builds with the restored kernels; not run.
+
+### 5.19 Complete round on the head (2026-11-11)
+
+**Why.** Both CI jobs on `02fa12c` failed in `apt-get` (exit code 100)
+before building anything: the CUDA job's container could not resolve
+`archive.ubuntu.com`, and the CPU job gave up after 48 minutes. GitHub
+reported degraded service at the time, and a rerun of the failed jobs ended
+in `startup_failure`. `02fa12c` changes only documentation; the source is
+that of `b817e7a`. The round below replaces those jobs and repeats the
+earlier checks on this source.
+
+**methane, fresh HTTPS clone of `02fa12c`** (`--recursive`; DPLASMA
+`ae43716e`, PaRSEC `557a710f4`, HCORE `78028a59`, STARS-H `5d98f2c2`):
+
+- CPU build as `BUILD.md` says (`cmake -S . -B build -G Ninja`, only the
+  install prefix added): CTest 28 / 28 with `LD_LIBRARY_PATH` unset;
+  `test_CI.sh` 27 passed, 0 failed, 2 skipped (climate data; the GPU cases
+  without `HICMA_GPUS`); `cmake --install`; the install consumer's Cholesky
+  check passes and its conversion test runs 13 cases without failure; the
+  CPU validation matrix 31 / 31, exit codes and residuals identical to
+  section 5.18.
+- CUDA build (`-DHICMA_PARSEC_HAVE_CUDA=ON`, CUDA 12.6.2, the default
+  architectures): CTest 50 / 50 on the A100; `test_CI.sh` 49 passed, 1
+  skipped (climate data); the GPU validation matrix 50 / 50, identical to
+  section 5.18. Another user's job kept the A100 busy, so these runs used
+  half its memory (`PARSEC_MCA_device_cuda_memory_use=50`) and no timing was
+  taken on methane.
+- The HIP tree (gfx90a) is up to date with this source and registers 42
+  cases; not run.
+
+**hexane** (`build_fp8r`, same source; H100 = GPU 0, V100 = GPU 1):
+
+- CTest 50 / 50 on the H100 and 50 / 50 on the V100; `test_CI.sh` on the
+  H100 49 passed, 1 skipped (climate data).
+- The H100 validation matrix 50 / 50, identical to section 5.18 in exit
+  codes, residuals and GEMM counters; the V100 matrix 50 / 50, identical to
+  section 5.17's in the same three.
+- The 13 FP8 and low-precision cases with recorded values give them to the
+  last digit: kind 8 static FP8 band 8.431338e-07 (1 FP8 GEMM), with
+  `--fp8 0` 8.431506e-07, kind 9 adaptive 3.267401e-07, kind 9 FP8 band
+  8.879569e-07, kind 10 7.459304e-09 (3 FP8 GEMMs), FP8 band with low-rank
+  tiles 1.577594e-05 (kind 8, 34 FP8 GEMMs) and 3.263227e-05 (kind 9, 364),
+  the FP16 bands with low-rank tiles 4.414324e-05 (kind 5) and 1.654633e-04
+  (kind 1, `0x10`).
+- Stochastic rounding: kind 5 runs it (adaptive 2.537443e-09, bands
+  1.279413e-06); kinds 8, 9 and 10 refuse it at start-up with exit code 1,
+  with FP8 GEMMs and with `--fp8 0`.
+- Two ranks sharing the H100 give the one-rank residuals. Both GPUs in one
+  process (eleven layouts, kinds 1 to 5 and 8 to 10) and one rank per GPU
+  (four layouts) give, in the thirteen layouts section 5.17 also ran, the
+  same residuals and counters.
+- The TRMM on the H100 passes with the default variant, `--tensor_gemm_hp
+  0x80`, `--tensor_gemm 0xb`, stochastic rounding and `--accumulation_fp32 1`.
+- Timings, N=30720, NB=1024, numactl on the GPU's node, four runs (three for
+  DPLASMA, whose rate is DPLASMA's own count):
+
+  | Case | Time | Rate |
+  |---|---|---|
+  | H100, kind 5 FP64 | 0.520–0.535 s | 18.1–18.6 Tflop/s |
+  | H100, DPLASMA `dpotrf` | 0.629–0.642 s | 12.1–12.3 Tflop/s |
+  | H100, kind 5 adaptive | 0.586–0.616 s | 15.7–16.5 Tflop/s |
+  | H100, kind 8 adaptive (FP8) | 0.595–0.625 s | 15.5–16.2 Tflop/s |
+  | H100, kind 9 adaptive (FP8) | 0.538–0.576 s | 16.8–17.9 Tflop/s |
+  | H100, TLR kind 2 | 1.578–1.589 s | 6.1 Tflop/s |
+  | V100, kind 5 FP64 | 1.630–1.644 s | 5.9 Tflop/s |
+  | V100, DPLASMA `dpotrf` | 1.771–1.783 s | 5.0 Tflop/s |
+
+  Kind 10 took 0.89 and 1.05 s in two of its four runs (0.71 and 0.72 s in
+  the others). Its files have not changed since `a7ecff1`; eight interleaved
+  pairs against the tenth-pass build give 0.671–0.728 s on the head and
+  0.667–0.727 s on `a7ecff1`, and the slow runs did not recur: run-to-run
+  noise.
+- Harness notes: the session that ran the first script ended during the
+  timings, which were rerun in a second allocation. DPLASMA's
+  `testing_dpotrf` carries no BLAS run-time path (the HiCMA-X drivers do),
+  so on hexane it needs `LD_LIBRARY_PATH` set to MKL.
+
+**leconte** was not run: it was taken by other jobs, and this round skips it
+on request. Section 5.18's leconte results are on this source.
+
+
 ## 6. Release checklist
 
 | Item | Status |
@@ -644,6 +1304,13 @@ codes, residuals and GEMM precision counts; the HIP tree builds.
 | Fourth pass: build scripts (section 5.8) | done; CUDA default architectures and kind-3 guard messages fixed |
 | Fifth pass: macros and data structures (section 5.9) | done; unused names removed, switches settable, two climate debug paths fixed |
 | Sixth pass: external user, usability and performance (section 5.11) | done; `--nruns` crash, help defaults, summary line fixed; notes for three performance traps |
+| Seventh pass: GPU GEMM variants and three rounds of checks (section 5.12) | done; `--tensor_gemm_hp`/`_sp`, five wrong-result or crash paths closed; static FP16 band with low-rank tiles on GPUs fixed (its low-rank B is now converted as U and V) |
+| Eighth pass: H100 and two more rounds (section 5.13) | done; FP8 operands in the low-rank GEMMs fixed, documentation audited and corrected |
+| Complete hexane test, H100 and V100 (section 5.14) | done; correct on every configuration; notes for capped `--gpus` and oversubscribed cores added |
+| Ninth pass: Frontier, HIP on MI210 and MI250X, two rounds (section 5.15) | done; FP16 subnormal flush on gfx90a (kind 10 scaled, BF16 via `--tensor_gemm` for the static paths), HIP handle warm-up (FP64 1.84x faster on a GCD, multi-GCD scaling), Cray MPICH multi-rank GPU runs, script and test fixes |
+| Tenth pass: code structure and several GPUs (section 5.17) | done; kinds 5, 8 and 9 one kernel, the low-rank CPU GEMM shared, one measured GPU placement rule, a note for GPUs that are not all linked; results unchanged on A100, H100 and V100s, timings unchanged or better |
+| Kinds 8 and 9 on their own kernels again, on request (section 5.18) | done; results identical to the merged kernel on A100, H100 (FP8) and V100s, timings within the spread; kinds 8 to 10 refuse stochastic rounding again |
+| Complete round on the head (section 5.19) | done; fresh clone on methane (CPU and CUDA builds, install, both matrices) and hexane (H100 with FP8, V100, both GPUs) pass and match the earlier results; leconte not run |
 | Review by the maintainer of the behaviour changes (binding check, `--adddiag`, `N % NB`, genomics option) | **open** |
 | Tag `v0.2.0`, GitHub release, merge to `main` | **open** (authorization required) |
 
@@ -660,10 +1327,11 @@ codes, residuals and GEMM precision counts; the HIP tree builds.
 3. **What `--check` decides**: the residual ||LL^T-A||/||A||. The forward error
    against the dense reference factor is printed but not checked (it was never
    effectively checked; binding it would need a second, looser bound).
-4. **CI**: passed after the fixes of section 5.5; rerun on the commits of section 5.6.
-5. **Hardware not available here**: AMD GPUs, H100 (FP8), multi-node. A run of
-   `scripts/validation_matrix.sh <build> <label> gpu` on those systems before
-   tagging is recommended.
+4. **CI**: both jobs (CPU build, tests and install; CUDA compile) pass on every
+   push since section 5.10 (one run per push, listed in ecrc/hicma-x#13).
+5. **Hardware not available here**: multi-node runs and AMD GPUs other than
+   gfx90a. The GPU validation matrix ran on an H100 (section 5.13) and on an
+   MI250X node (section 5.15).
 6. **Defaults that cost performance** (section 5.11): a GPU build runs on the
    CPU unless `--gpus` is given, and kinds 1 and 2 (tile low-rank) are fully
    dense unless `--band_dense` is given. Both now print a note. Making
@@ -671,6 +1339,19 @@ codes, residuals and GEMM precision counts; the HIP tree builds.
    band of 1, would change the results of existing command lines.
    **Decided (2026-11-08): keep both defaults; the notes and the corrected
    `--help` are the change for 0.2.0.**
+7. **Static FP16 band with low-rank tiles on GPUs** (section 5.12):
+   **resolved.** Kinds 1 and 5 returned wrong results or crashed, as 0.1.0
+   did: the FP16 branch of the low-rank x low-rank GPU GEMM converted its
+   low-rank B as a dense tile. Fixed; the layout runs and is in CTest.
+
+8. **FP16 on AMD GPUs** (section 5.15): gfx90a flushes FP16 subnormals in
+   its FP16 GEMMs, which costs the adaptive FP16 tiles their accuracy.
+   **Decided (2026-11-08): keep FP16 and BF16 and let `--tensor_gemm`
+   choose; the default stays FP16 (0x8).** HIP runs that produce FP16 tiles
+   say so and point to `--tensor_gemm_hp 0x20`; the HIP builds' adaptive GPU
+   tests use it. Kind 10 scales its FP16 operands on HIP. A per-tile scale
+   for the static FP16 paths (as the FP8 GEMMs have) would make FP16 safe
+   on AMD GPUs too; it is not done.
 
 ## 8. Remaining and future work
 
@@ -679,9 +1360,12 @@ matrices, `matrix_uncompress` flows), P2-9 (one JDF for the integer
 conversions), P2-12 (statistics communicator hygiene), P3-1 to P3-3, the
 remaining parts of P1-6, P1-11, P2-5, P2-7, P2-8. The project's own `TODOs`
 backlog (API, Python/Julia bindings, merging the potrf JDFs, hcore removal,
-tensor_gemm redesign) was out of scope by request; item 1 (merge the
-tile/LAPACK conversions) was done on request in the second pass, and item 10
-(external users) partly (section 5.6).
+tensor_gemm redesign) was out of scope by request; item 12 (tensor_gemm)
+was done on request in the seventh pass (section 5.12), item 1 (merge the
+tile/LAPACK conversions) was done on request in the second pass, item 10
+(external users) partly (section 5.6), and item 2 (merge the potrf JDFs)
+partly in the tenth pass (section 5.17): kind 10 and the sparse kinds 6 and
+7 still have their own kernels.
 
 Found in the second pass and left for later:
 
@@ -690,7 +1374,9 @@ Found in the second pass and left for later:
 - The public headers include STARS-H declarations with generic names (`diff`,
   `cube`, `Gaussian`), which an application cannot reuse in files that include
   `hicma_parsec.h` (third-party submodule, unchanged).
-- The FP16-compute branch of the two low-rank GPU GEMMs is fixed but no test
-  reaches it: the decisions of the test problems never route an update there.
+- The FP16-compute branch of the two low-rank GPU GEMMs is covered by
+  `gpu_tlr_adaptive_fp16acc` (0x10), and FP16 tiles with low-rank x low-rank
+  updates by `gpu_tlr_hp_band` and `gpu_tlr_mp_hp_band` (0x8); the FP16-band
+  layout under 0x10 was run by hand (1.7e-4).
 - Kind 3 has no CPU half-precision path; without GPUs the single-precision
   band is widened to the whole matrix.

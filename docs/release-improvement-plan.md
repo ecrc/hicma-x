@@ -163,3 +163,40 @@ after the library changes.
   missing revision, two zero exit codes; notes for `--gpus 0` with visible
   GPUs, fully dense TLR kinds, and launcher bindings. See
   `release-readiness.md` section 5.11.
+- 2026-11-08 (seventh pass, on request): `--tensor_gemm` redesigned
+  (`--tensor_gemm_hp`, `--tensor_gemm_sp`, `TODOs` item 12) after wrong
+  results and crashes with several masks; an independent review and rounds
+  of checks closed five more paths; a static FP16 band with low-rank tiles
+  is refused on GPUs (cause open). See `release-readiness.md` section 5.12.
+- 2026-11-08 (on request): the GPU failure with a static FP16 band and
+  low-rank tiles root-caused and fixed: the FP16 branch of the low-rank x
+  low-rank GPU GEMM converted its low-rank B as a dense tile. The refusal is
+  removed; CTest runs the layout in kinds 5 and 1.
+- 2026-11-09 (eighth pass, on request): the H100 run (CTest, matrix, FP8,
+  two ranks, performance) found FP8 operands read as FP64 by the low-rank
+  GEMMs (fixed); FP8 band numerics documented; a documentation audit's
+  findings corrected; `scripts/test_CI.sh` brought up to the CTest cases.
+  See `release-readiness.md` section 5.13.
+- 2026-11-09 (on request): a complete test on hexane, H100 and V100, one and
+  two GPUs, one and two ranks, performance and ease of use: correct
+  everywhere; notes added for a capped `--gpus` and for oversubscribed cores.
+  See `release-readiness.md` section 5.14.
+- 2026-11-10 (on request): PaRSEC rebased on ICLDisco master `2c16c652e`
+  (#814 merged upstream; the fork's copies and `5cd761f64` dropped, eight
+  fork commits reapplied, one conflict resolved). methane: PaRSEC 205 / 205,
+  HiCMA 27 / 27 and 48 / 48, matrix identical, eviction reproducer 10 / 10.
+  See `release-readiness.md` section 5.16.
+- 2026-11-10 (tenth pass, on request): code structure and several GPUs.
+  Kinds 5, 8 and 9 merged into one kernel, the low-rank CPU GEMM of kinds 1,
+  5 and 10 moved into two functions (`TODOs` item 2, in part; 6,076 lines
+  less in `src/`), one GPU placement rule chosen by an interleaved
+  comparison on four V100s, stochastic rounding for kinds 8 and 9, a note
+  for GPUs that are not all linked. Results unchanged on methane, hexane and
+  leconte; old against new timings within the spread. See
+  `release-readiness.md` section 5.17.
+- 2026-11-11 (on request): kinds 8 and 9 run their own JDFs again
+  (`potrf_L_dense_mp_gpu_fp8{,_sp}.jdf` and wrappers restored, with the
+  shared CPU GEMM and the placement rule of the tenth pass), so kinds 8 to
+  10 refuse stochastic rounding again. Also removed: the prototype of the
+  deleted `parsec_convert_i2s` and commented-out calls to removed
+  functions. See `release-readiness.md` section 5.18.

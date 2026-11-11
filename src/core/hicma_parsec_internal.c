@@ -172,6 +172,12 @@ static int parse_arg_value(const char *arg, int type, void *target) {
  * @note The options array must be terminated with a NULL name entry
  * @note String comparison is case-sensitive
  */
+/* One of the five FP16 GEMM variants of --tensor_gemm_hp (MASK_* bits 0x8 to 0x80) */
+static int is_fp16_gemm_variant(int v) {
+    return MASK_TF16_A16_B16_C32_OP32 == v || MASK_TF16_A16_B16_C16_OP16 == v || MASK_BF16_A16_B16_C32_OP32 == v
+        || MASK_BF16_A16_B16_C16_OP16 == v || MASK_TF16_A16_B16_C16_OP32 == v;
+}
+
 static config_option_t* find_option(config_option_t *options, const char *name) {
     for (int i = 0; options[i].name != NULL; i++) {
         if (strcmp(options[i].name, name) == 0) {
@@ -238,7 +244,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         // PaRSEC specific options
         {"cores", "Number of compute threads per process (default: number of physical cores)", 0, &params->cores},
         {"gpus", "Number of GPUs per process (default: 0, CPU only)", 0, &params->gpus},
-        {"P", "Rows (P) in the PxQ process grid (default: NP)", 0, &params->P},
+        {"P", "Rows (P) in the PxQ process grid (default: the squarest grid, P >= Q)", 0, &params->P},
         {"Q", "Columns (Q) in the PxQ process grid (default: NP/P)", 0, &params->Q},
         {"grid_rows", "Same as --P", 0, &params->P},
         {"grid_cols", "Same as --Q", 0, &params->Q},
@@ -288,11 +294,13 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"radius", "Radius of influential nodes", 1, &params->radius},
         {"order", "No, Morton, or Hilbert ordering (0, 1, or 2, respectively)", 0, &params->order},
         {"density", "Density of sphere packing for rbf application. Use -1 for random distribution", 1, &params->density},
-        {"tensor_gemm", "Bitmask of GEMM compute modes: 0x1=FP64, 0x2=FP32, 0x4=TF32, 0x8=TF16 A16_B16_C32_OP32, 0x10=TF16 A16_B16_C16_OP16, 0x20=BF16 A16_B16_C32_OP32, 0x40=BF16 A16_B16_C16_OP16, 0x80=TF16 A16_B16_C16_OP32", 0, &params->tensor_gemm},
+        {"tensor_gemm_hp", "GPU GEMMs of the FP16 tiles, one of: 0x8=FP16 A and B, FP32 C and compute (default); 0x10=FP16 A, B, C and compute; 0x20=BF16 A and B, FP32 C and compute; 0x40=BF16 A, B and C, FP32 compute; 0x80=FP16 A, B and C, FP32 compute (TRMM only)", 0, &params->tensor_gemm_hp},
+        {"tensor_gemm_sp", "GPU GEMMs of the FP32 tiles: 0x2=FP32 (default), 0x4=TF32", 0, &params->tensor_gemm_sp},
+        {"tensor_gemm", "Both in one value (0.1.0): a --tensor_gemm_hp variant, plus 0x4 for TF32; 0x1 and 0x2 are accepted and ignored (default: 0xb). --tensor_gemm_hp and --tensor_gemm_sp override its parts", 0, &params->tensor_gemm},
         {"datatype_convert", "Convert datatype: 0=receiver convert always, 1=sender convert always (only in DENSE_MP_BAND), 2=adaptive", 0, &params->datatype_convert},
-        {"band_size_termination", "Band size auto-tuning termination on GPU, default 3.0", 1, &params->band_size_auto_tuning_termination},
+        {"band_size_termination", "--auto_band on CPUs: widen the dense band while the TLR operations of the next band times this factor exceed the dense ones (default 0.67); with GPUs the factor comes from the GPU/CPU performance model and this value is ignored", 1, &params->band_size_auto_tuning_termination},
         {"left_looking", "Modified left-looking Cholesky (row)", 0, &params->left_looking},
-        {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not with FP8 GEMMs", 0, &params->enable_stochastic_rounding},
+        {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10", 0, &params->enable_stochastic_rounding},
         {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
         
@@ -601,6 +609,22 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
         MPI_Initialized(&already_initialized);
         if (!already_initialized) {
             int provided;
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+            /* GPU runs allocate host tiles with hipHostMalloc, which Cray
+             * MPICH's intra-node single copy (process_vm_readv) cannot read
+             * without its GPU support: the first transfer of a multi-rank GPU
+             * run on Frontier aborted ("Bad address"). Use its copy through
+             * shared memory then, unless the user chose a mode. */
+            {
+                const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
+                char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
+                int mpi_lib_len = 0;
+                if( NULL == getenv("MPICH_SMP_SINGLE_COPY_MODE") && (NULL == mpich_gpu || 0 != strcmp(mpich_gpu, "1"))
+                    && MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH") ) {
+                    setenv("MPICH_SMP_SINGLE_COPY_MODE", "NONE", 0);
+                }
+            }
+#endif
             MPI_Init_thread(_argc, _argv, MPI_THREAD_MULTIPLE, &provided);
             params->mpi_initialized_by_hicma = 1;
         } else {
@@ -732,7 +756,9 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->adaptive_maxrank = 0;           // Disable adaptive maximum rank (0=disabled, >0=enabled)
     
     // GPU and tensor computation settings - control GPU acceleration
-    params->tensor_gemm = MASK_FP64 | MASK_FP32 | MASK_TF16_A16_B16_C32_OP32; // Supported tensor GEMM types
+    params->tensor_gemm = MASK_FP64 | MASK_FP32 | MASK_TF16_A16_B16_C32_OP32; // GPU GEMM variants (MASK_*)
+    params->tensor_gemm_sp = -1;    // --tensor_gemm_sp, unset
+    params->tensor_gemm_hp = -1;    // --tensor_gemm_hp, unset
     params->datatype_convert = 0;           // Disable datatype conversion on sender side (0=receiver, 1=sender, 2=adaptive)
     params->fixedrk = 0;                    // Disable fixed rank computation (0=adaptive, >0=fixed rank)
     params->band_size_auto_tuning_termination = FLUCTUATION; // Auto-tuning termination criterion
@@ -775,6 +801,39 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
         exit(1);
     }
 
+    /* GPU GEMM variants (hicma_parsec_internal.h), for every driver:
+     * --tensor_gemm_sp and --tensor_gemm_hp set the FP32 and the FP16 part of
+     * --tensor_gemm, which must then name exactly one FP16 variant.
+     * hicma_parsec_params_check refuses what the chosen Cholesky lacks. */
+    {
+        const char *opt = NULL, *error = NULL;
+        int value = 0;
+        if( params->tensor_gemm_sp >= 0 && MASK_FP32 != params->tensor_gemm_sp && MASK_TF32 != params->tensor_gemm_sp ) {
+            opt = "--tensor_gemm_sp"; value = params->tensor_gemm_sp; error = "0x2 (FP32) or 0x4 (TF32)";
+        } else if( params->tensor_gemm_hp >= 0 && !is_fp16_gemm_variant(params->tensor_gemm_hp) ) {
+            opt = "--tensor_gemm_hp"; value = params->tensor_gemm_hp; error = "one of 0x8, 0x10, 0x20, 0x40 and 0x80";
+        } else {
+            if( params->tensor_gemm_sp >= 0 )
+                params->tensor_gemm = (params->tensor_gemm & ~(MASK_FP32 | MASK_TF32)) | params->tensor_gemm_sp;
+            if( params->tensor_gemm_hp >= 0 )
+                params->tensor_gemm = (params->tensor_gemm & ~MASK_ONLY_FP16) | params->tensor_gemm_hp;
+            if( (params->tensor_gemm & ~0xFF) || !is_fp16_gemm_variant(HICMA_FP16_GEMM(params)) ) {
+                opt = "--tensor_gemm"; value = params->tensor_gemm;
+                error = "give exactly one FP16 GEMM variant (0x8, 0x10, 0x20, 0x40 or 0x80), optionally with 0x4 (TF32)";
+            }
+        }
+        if( NULL != error ) {
+            if( 0 == params->rank )
+                fprintf(stderr, RED "%s 0x%x: %s\n" RESET, opt, value, error);
+            exit(1);
+        }
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+        /* AMD GPUs have no TF32: the FP32 GEMMs stay in FP32 */
+        if( (params->tensor_gemm & MASK_TF32) && params->gpus > 0 && 0 == params->rank )
+            fprintf(stderr, YEL "TF32 (0x4) is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET);
+#endif
+    }
+
     // Set verbose flag for rank 0 only (avoid duplicate output in parallel execution)
     int verbose = params->rank ? 0 : params->verbose;
 
@@ -801,7 +860,20 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
      * several ranks). Keep sending from GPU memory (2) but receive in host
      * memory, unless the user chose a value. */
     if( NULL == getenv("PARSEC_MCA_mpi_gpu_aware") ) {
-        parsec_setenv_mca_param( "mpi_gpu_aware", "2", &environ );
+        /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1
+         * and its GTL library linked; otherwise its intra-node copy of a GPU
+         * buffer aborts (process_vm_readv: Bad address) at the first transfer
+         * of a multi-rank GPU run on Frontier. Keep every transfer in host
+         * memory there. */
+        char gpu_aware[] = "2";
+        const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
+        char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
+        int mpi_lib_len = 0;
+        if( MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH")
+            && (NULL == mpich_gpu || 0 != strcmp(mpich_gpu, "1")) ) {
+            gpu_aware[0] = '0';
+        }
+        parsec_setenv_mca_param( "mpi_gpu_aware", gpu_aware, &environ );
     }
 #endif
 
@@ -1101,7 +1173,12 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
             }
             if( params->cores * local_ranks <= node_cores / 2 )
                 fprintf(stderr, YEL "The %d process(es) on this node use %d of its %d cores: the launcher's binding limits "
-                        "the worker threads (Open MPI: --bind-to none, or --map-by ppr:<processes per socket>:package:pe=<cores per process>; "
+                        "the worker threads (Open MPI: --bind-to none for one process per node, else --map-by "
+                        "ppr:<processes per socket>:package:pe=<cores per process>; Slurm: --cpus-per-task)\n" RESET,
+                        local_ranks, params->cores * local_ranks, node_cores);
+            else if( node_cores > 0 && params->cores * local_ranks > node_cores )
+                fprintf(stderr, YEL "The %d processes on this node start %d worker threads for its %d cores: give each process "
+                        "its share (Open MPI: --map-by ppr:<processes per socket>:package:pe=<cores per process>; "
                         "Slurm: --cpus-per-task)\n" RESET, local_ranks, params->cores * local_ranks, node_cores);
         }
     }
@@ -1158,8 +1235,14 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
 
 #endif
-    if(params->verbose > 1 && nb_gpus_check !=  params->gpus) {
-        fprintf(stderr, RED "Rank %d: Update nb_gpus from input %d to real %d\n" RESET, params->rank, params->gpus, hicma_parsec_min(nb_gpus_check, params->gpus));
+    /* Fewer usable GPUs than --gpus asks for: say so (the run continues with them) */
+    if( nb_gpus_check < params->gpus && (0 == params->rank || params->verbose > 1) ) {
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+        fprintf(stderr, YEL "Rank %d: --gpus %d, but %d GPU(s) are usable: using %d\n" RESET,
+                params->rank, params->gpus, nb_gpus_check, nb_gpus_check);
+#else
+        fprintf(stderr, YEL "--gpus %d, but this build has no GPU support: running on the CPU\n" RESET, params->gpus);
+#endif
     }
     params->gpus = hicma_parsec_min(nb_gpus_check, params->gpus);
     /* The precision decisions and the collectives in hicma_parsec_potrf depend
@@ -1188,6 +1271,16 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
         if( cudaSuccess == cudaGetDeviceCount(&nb_visible) && nb_visible > 0 )
             fprintf(stderr, YEL "%d GPU(s) visible but --gpus is 0: running on the CPU only\n" RESET, nb_visible);
     }
+    /* When some of the GPUs cannot read each other's memory directly, PaRSEC
+     * copies every GPU task's output back to host memory, since it cannot
+     * tell which GPU will read it next: 90 GB instead of 6 GB for a dense
+     * N=40960 on four V100s, and four times the run time. Typical of 8-GPU
+     * servers whose cross-socket pairs have no NVLink. */
+    if( params->gpus > 1 && parsec_device_peer_mesh_incomplete && 0 == params->rank ) {
+        fprintf(stderr, YEL "The %d GPUs cannot all read each other directly, so every GPU task's output is copied back to "
+                "host memory: a set of directly linked GPUs is faster (nvidia-smi topo -m, CUDA_VISIBLE_DEVICES)\n" RESET,
+                params->gpus);
+    }
 #endif
 
     /* cores and gpus are final: allocate the per-worker statistics once */
@@ -1210,21 +1303,12 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 #endif
     MPI_Allreduce(MPI_IN_PLACE, &fp8_gpus_ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
     /* Only kinds 8, 9 and 10 run FP8 tiles; the precision decisions
-     * (hicma_parsec_get_precision_tile, hicma_parsec_decisions_send_analysis)
+     * (hicma_parsec_get_precision_tile, hicma_parsec_decision_make_send)
      * are shared by every kind, so keep FP8 off for the others */
     int fp8_kind = DENSE_MP_GPU_FP8 == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky;
     params->fp8_enabled = fp8_gpus_ok && params->fp8 && fp8_kind;
-    /* The FP8 GEMMs have no stochastic rounding: refuse here rather than in
-     * the middle of the factorization (every rank has the same values) */
-    if( params->fp8_enabled && params->enable_stochastic_rounding ) {
-        if( 0 == params->rank ) {
-            fprintf(stderr, "--enable_stochastic_rounding is not supported with FP8 GEMMs "
-                    "(kinds 8, 9 and 10 on GPUs with compute capability >= 8.9): add --fp8 0\n");
-        }
-        exit(1);
-    }
     /* Every CUDA build has FP8 GEMMs: on V100/A100 warn only for kinds 8 and
      * 9, which exist to use FP8 (hicma_parsec_params_print_initial prints
      * fp8_enabled for every kind) */
@@ -1241,8 +1325,9 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
 
     /* Kinds 8, 9 and 10 convert with round-to-nearest in their own bodies
-     * while the shared kernels would honor stochastic rounding: refuse the
-     * mix instead of silently rounding two different ways. */
+     * and FP8 GEMMs, while the shared kernels would honor stochastic
+     * rounding: refuse the mix instead of silently rounding two different
+     * ways (FP8 GEMMs run only in these kinds). */
     if( params->enable_stochastic_rounding
         && (DENSE_MP_GPU_FP8 == params->kind_of_cholesky
             || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky
@@ -2337,13 +2422,29 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         exit(1);
     }
 
-    /* Make sure tensor_gemm is correct */
-    // TODO Add BF16 support is needed
-    if( (params->tensor_gemm & MASK_BF16_A16_B16_C32_OP32) && (params->auto_band || params->band_size_dense < params->NT) ) {
-        if( params->rank == 0 ) {
-            fprintf(stderr, RED "tensor_gemm BF16 only supports MP+dense (no TLR)\n" RESET);
+    /* GPU GEMM variants (the value is checked in parse_arguments): refuse
+     * what the chosen path does not implement. BF16 is in the dense FP16 GEMM
+     * only, not in the low-rank GEMMs or the kind-3 band kernel, and it cannot
+     * read the FP16 tiles that --datatype_convert 2 sends; the run-time
+     * decision GEMM computes FP16 GEMMs with FP32 C (0x8); 0x80 is the TRMM's
+     * (hicma_parsec_potrf refuses it). */
+    {
+        const int v = HICMA_FP16_GEMM(params);
+        const char *error = NULL;
+        if( (MASK_BF16_A16_B16_C32_OP32 == v || MASK_BF16_A16_B16_C16_OP16 == v)
+            && (params->auto_band || params->band_size_dense < params->NT || params->sparse
+                || DENSE_MP_BAND == params->kind_of_cholesky || ADAPTIVE_CONVERT == params->datatype_convert) ) {
+            error = "BF16 needs every tile dense (--band_dense >= NT, no --auto_band or --sparse), "
+                    "a kind other than 3, and no --datatype_convert 2";
+        } else if( params->adaptive_decision_runtime && DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky
+                   && MASK_TF16_A16_B16_C32_OP32 != v ) {
+            error = "the run-time decisions (--adaptive_decision_runtime) compute FP16 GEMMs with FP32 C: 0x8 only";
         }
-        exit(1);
+        if( NULL != error ) {
+            if( 0 == params->rank )
+                fprintf(stderr, RED "--tensor_gemm 0x%x: %s\n" RESET, params->tensor_gemm, error);
+            exit(1);
+        }
     }
 
 #if defined(PARSEC_HAVE_DEV_RECURSIVE_SUPPORT)

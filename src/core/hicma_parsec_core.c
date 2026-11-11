@@ -72,6 +72,33 @@ static void hicma_gpu_read_norm_meta(parsec_potrf_stream_workspace_t *ws,
     if( NULL != A_norm ) *A_meta = host[0];
     if( NULL != B_norm ) *B_meta = host[1];
 }
+
+/* FP16 operands of the run-time-decision GEMM. The decision picks FP16 when
+ * ||A||*||B|| is small, so most entries of A and B can be FP16 subnormals
+ * (|x| < 6.1e-5). NVIDIA tensor cores keep those, but the FP16 matrix
+ * instructions of gfx90a flush them to zero, which lost such updates entirely
+ * (kind 10 residual 1.3e-6 instead of 4e-9 on an MI210). On HIP, scale each
+ * operand by the power of two that maps its Frobenius norm, a bound on every
+ * entry, to 2^14: exact, no overflow, and entries down to about 2^-28 of the
+ * norm stay normal; the GEMM's alpha is divided by the two scales. */
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+static float hicma_fp16_operand_scale(double fnorm)
+{
+    if( !(fnorm > 0.0) || !isfinite(fnorm) ) {
+        return 1.0f;
+    }
+    /* clamp in double: 16384/fnorm is +inf for fnorm below ~1e-304 */
+    double e = floor(log2(16384.0 / fnorm));
+    e = !(e < 60.0) ? 60.0 : (e < -60.0 ? -60.0 : e);
+    return ldexpf(1.0f, (int)e);
+}
+#define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) double2half_scaled_GPU(m, n, F, ldf, H, ldh, s, st)
+#define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) float2half_scaled_GPU(m, n, F, ldf, H, ldh, s, st)
+#else
+#define hicma_fp16_operand_scale(fnorm) 1.0f
+#define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) double2half_GPU(m, n, F, ldf, H, ldh, st)
+#define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) float2half_GPU(m, n, F, ldf, H, ldh, st)
+#endif
 #endif
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
@@ -2140,7 +2167,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         }
 
         /* Convert datatype, B */
-        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] ) {
+        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, descA->nb, B, descA->mb, B_d, descA->mb );
@@ -2169,7 +2196,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] )
             parsec_private_memory_push( p_work_uv_dp, A_d );
 
-        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] )
+        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] )
             parsec_private_memory_push( p_work_full_dp, B_d );
 
     } else if( DENSE_SP == params_tlr->decisions[n*descA->lmt+m] ) {
@@ -2716,6 +2743,703 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         + hicma_parsec_op_counts('m', tempmm, Arank, Brank, 0) * 2;
     params_tlr->op_band[es->th_id] += cnt;
     params_tlr->op_offpath[es->th_id] += cnt;
+}
+
+/**
+ * @brief CPU GEMM C = C - A * B^T for a low-rank C, a low-rank A and a dense B
+ *
+ * The update and its recompression (HCORE). C and A, and B when low-rank, are
+ * stored as U then V; C is LOW_RANK_DP or LOW_RANK_SP and the operands are
+ * converted to its precision. When the rank of C grows, its buffer is
+ * reallocated through C_copy (unless --send_full_tile) and the new rank is
+ * written to Cr. Shared by the kernels of kinds 1, 5, 8, 9 and 10, which each
+ * carried a copy of it. The caller skips the update when a low-rank operand
+ * has rank 0.
+ *
+ * @param[in,out] C_copy data copy of C (its device_private is C)
+ * @param[in,out] Cr rank of C; @param[in] Ar, Br ranks of A and B (Br unused for a dense B)
+ * @return the size of C in bytes, for the caller's send size
+ */
+int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
+        hicma_parsec_params_t *params_tlr,
+        parsec_execution_stream_t *es,
+        parsec_memory_pool_t *p_work,
+        parsec_memory_pool_t *p_work_full_dp,
+        parsec_memory_pool_t *p_work_full_sp,
+        parsec_memory_pool_t *p_work_uv_dp,
+        parsec_memory_pool_t *p_work_uv_sp,
+        parsec_data_copy_t *C_copy,
+        void *C, void *A, void *B,
+        void *Cr, void *Ar, void *Br,
+        int m, int n, int k,
+        int Arank, int Brank )
+{
+    int size = 0;
+    void *A_use = A, *B_use = B, *A_d, *A_s, *B_d, *B_s;
+    (void)Br; (void)Brank;
+
+    if(DEBUG_INFO) printf("GEMM (%d, %d, %d) : %d %d %d : C_LOW_RANK, A_LOW_RANK, B_DENSE\n",
+        m, n, k, params_tlr->decisions[n*descA->lmt+m], params_tlr->decisions[k*descA->lmt+m], params_tlr->decisions[k*descA->lmt+n]);
+
+    int tempmmv = m == descA->mt-1 ? descA->m - m * descA->mb : descA->mb;
+    int ldamu = BLKLDD( descA, m );
+    int ldamv = BLKLDD( descA, m );
+
+    int Crank_old = ((int*)Cr)[0];
+    void *Au, *Av, *Cu, *Cv;
+
+    void *p_elem_work = NULL;
+    p_elem_work = parsec_private_memory_pop( p_work );
+    int new_Crank = ((int*)Cr)[0];
+
+    if( LOW_RANK_DP == params_tlr->decisions[n*descA->lmt+m] )
+    {
+        /* Convert datatype, A */
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
+            A_d = parsec_private_memory_pop( p_work_uv_dp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, Arank * 2, A, descA->mb, A_d, descA->mb );
+            A_use = A_d;
+        }
+
+        /* Convert datatype, B */
+        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
+            B_d = parsec_private_memory_pop( p_work_full_dp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, descA->nb, B, descA->mb, B_d, descA->mb );
+            B_use = B_d;
+        }
+
+        /* U and V pointer */
+        Au = (void *)A_use;
+        Av = (void *)A_use + descA->mb * Arank * sizeof(double);
+
+        Cu = (void *)C;
+        Cv = (void *)C + descA->mb * Crank_old * sizeof(double);
+
+        /** Calls two-step hcore_gemm.
+          First step reveals ACTUAL_RANK.
+          Second step constructs new CU and CV.
+          Provided CU and CV buffers must have at least ACTUAL_RANK number of columns.
+         */
+        double* work_new;
+        double* _CU;
+        double* _CV;
+        int CU_ncols;
+        int new_UVrk;
+        double* newU;
+        int ld_newU;
+        double* qrtauA;
+        int CV_ncols;
+        double* newV;
+        int ld_newV;
+        double* qrtauB;
+        int use_CUV_clone;
+        double* CUclone;
+        int ld_CUclone;
+        double *_CU_save;
+        double* CVclone;
+        int ld_CVclone;
+        double* _CV_save;
+        flop_counter flops;
+        HCORE_dgemm_qr_svd_b_dense( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (double)-1.0,
+                Au, Av, Ar, ldamu,
+                B_use, ldamv,
+                (double)1.0,
+                Cu, Cv, &new_Crank, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, p_elem_work,
+                &flops,
+                /** parameters that will be passed to HCORE_dgemm_ormqr */
+                &work_new,
+                &_CU,
+                &_CV,
+                &CU_ncols,
+                &new_UVrk,
+                &newU,
+                &ld_newU,
+                &qrtauA,
+                &CV_ncols,
+                &newV,
+                &ld_newV,
+                &qrtauB,
+                &use_CUV_clone,
+                &CUclone,
+                &ld_CUclone,
+                &_CU_save,
+                &CVclone,
+                &ld_CVclone,
+                &_CV_save
+                    );
+
+        /* If new_UVrk > Crank_old, re-allocate */
+        if( new_UVrk > Crank_old && !params_tlr->send_full_tile ) {
+            if( DEBUG_INFO ) printf("Reallocate %d %d %d : C_LOW_RANK_DP, A_LOW_RANK, B_DENSE\n", m, n, k);
+            if( NULL != C_copy->device_private )
+                free( C_copy->device_private ); 
+            C_copy->device_private = calloc( descA->mb * new_UVrk * 2, sizeof(double) );
+            C_copy->original->span = descA->mb * new_UVrk * 2 * sizeof(double);
+        }
+
+        /* Address for Cu and Cv to be copied to */
+        _CU_save = C_copy->device_private;
+        _CV_save = C_copy->device_private + descA->mb * new_UVrk * sizeof(double);
+
+        HCORE_dgemm_ormqr( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (double)-1.0,
+                Au, Av, Ar, ldamu,
+                (double)1.0,
+                Cu, Cv, &new_Crank, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, work_new,
+                &flops,
+                /** parameters coming from HCORE_dgemm_qr_svd */
+                _CU,
+                _CV,
+                CU_ncols,
+                new_UVrk,
+                newU,
+                ld_newU,
+                qrtauA,
+                CV_ncols,
+                newV,
+                ld_newV,
+                qrtauB,
+                use_CUV_clone,
+                CUclone,
+                ld_CUclone,
+                _CU_save,
+                CVclone,
+                ld_CVclone,
+                _CV_save
+                    );
+
+        /* Update send size, how many bytes */
+        size = descA->mb * ((int *)Cr)[0] * 2 * sizeof(double);
+
+        /* Push back to mempool */
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] )
+            parsec_private_memory_push( p_work_uv_dp, A_d );
+
+        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] )
+            parsec_private_memory_push( p_work_full_dp, B_d );
+    }
+    else
+    {
+        /* Convert datatype, A */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
+            A_s = parsec_private_memory_pop( p_work_uv_sp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, Arank * 2, A, descA->mb, A_s, descA->mb );
+            A_use = A_s;
+        }
+
+        /* Convert datatype, B */
+        if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
+            B_s = parsec_private_memory_pop( p_work_full_sp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, descA->nb, B, descA->mb, B_s, descA->mb );
+            B_use = B_s;
+        }
+
+        /* U and V pointer */
+        Au = (void *)A_use;
+        Av = (void *)A_use + descA->mb * Arank * sizeof(float);
+
+        Cu = (void *)C;
+        Cv = (void *)C + descA->mb * Crank_old * sizeof(float);
+
+        /** Calls two-step hcore_gemm.
+          First step reveals ACTUAL_RANK.
+          Second step constructs new CU and CV.
+          Provided CU and CV buffers must have at least ACTUAL_RANK number of columns.
+         */
+
+        float* work_new;
+        float* _CU;
+        float* _CV;
+        int CU_ncols;
+        int new_UVrk;
+        float* newU;
+        int ld_newU;
+        float* qrtauA;
+        int CV_ncols;
+        float* newV;
+        int ld_newV;
+        float* qrtauB;
+        int use_CUV_clone;
+        float* CUclone;
+        int ld_CUclone;
+        float* _CU_save;
+        float* CVclone;
+        int ld_CVclone;
+        float* _CV_save;
+        flop_counter flops;
+        HCORE_sgemm_qr_svd_b_dense( PlasmaNoTrans, PlasmaTrans,
+                tempmmv,
+                tempmmv,
+                (float)-1.0, 
+                Au, Av, Ar, ldamu,
+                B_use, ldamv,
+                (float)1.0,
+                Cu, Cv, &new_Crank, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, p_elem_work,
+                &flops,
+                /** parameters that will be passed to HCORE_dgemm_ormqr */
+                &work_new,
+                &_CU,
+                &_CV,
+                &CU_ncols,
+                &new_UVrk,
+                &newU,
+                &ld_newU,
+                &qrtauA,
+                &CV_ncols,
+                &newV,
+                &ld_newV,
+                &qrtauB,
+                &use_CUV_clone,
+                &CUclone,
+                &ld_CUclone,
+                &_CU_save,
+                &CVclone,
+                &ld_CVclone,
+                &_CV_save
+                    );
+
+        /* If new_UVrk > Crank_old, re-allocate */
+        if( new_UVrk > Crank_old && !params_tlr->send_full_tile ) {
+            if( DEBUG_INFO ) printf("Reallocate %d %d %d : C_LOW_RANK_SP, A_LOW_RANK, B_DENSE\n", m, n, k);
+            if( NULL != C_copy->device_private )
+                free( C_copy->device_private ); 
+            C_copy->device_private = calloc( descA->mb * new_UVrk * 2, sizeof(float) );
+            C_copy->original->span = descA->mb * new_UVrk * 2 * sizeof(float);
+        }
+
+        /* Address for Cu and Cv to be copied to */
+        _CU_save = C_copy->device_private;
+        _CV_save = C_copy->device_private + descA->mb * new_UVrk * sizeof(float);
+
+        HCORE_sgemm_ormqr( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (float)-1.0,
+                Au, Av, Ar, ldamu,
+                (float)1.0,
+                Cu, Cv, &new_Crank, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, work_new,
+                &flops,
+                /** parameters coming from HCORE_dgemm_qr_svd */
+                _CU,
+                _CV,
+                CU_ncols,
+                new_UVrk,
+                newU,
+                ld_newU,
+                qrtauA,
+                CV_ncols,
+                newV,
+                ld_newV,
+                qrtauB,
+                use_CUV_clone,
+                CUclone,
+                ld_CUclone,
+                _CU_save,
+                CVclone,
+                ld_CVclone,
+                _CV_save
+                    );
+
+        /* Update send size, how many bytes */
+        size = descA->mb * ((int *)Cr)[0] * 2 * sizeof(float);
+
+        /* Push back to mempool */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] )
+            parsec_private_memory_push( p_work_uv_sp, A_s );
+
+        if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] )
+            parsec_private_memory_push( p_work_full_sp, B_s );
+    }
+
+    ((int*)Cr)[0] = new_Crank;
+    parsec_private_memory_push( p_work, p_elem_work );
+
+    /* Operation count */
+    int Crank_old__Arank = Crank_old + Arank;
+    unsigned long int cnt = 0;
+
+    /// QR([CU AU])
+    unsigned long int qraflop = hicma_parsec_op_counts('q', tempmmv, Crank_old__Arank, 0, 0);///ASSUMPTION:tempmmv is not totally correct if nrowsC<ncolsC
+    unsigned long int qrbflop = hicma_parsec_op_counts('q', tempmmv, Crank_old__Arank, 0, 0);
+    /// Au * B
+    qrbflop += hicma_parsec_op_counts('m', Arank, tempmmv, tempmmv, 0);
+    unsigned long int svdflop = hicma_parsec_op_counts('r', Crank_old__Arank, Crank_old__Arank, 2, 0);// trmm is used
+    svdflop += hicma_parsec_op_counts('s', Crank_old__Arank, 0, 0, 0);
+    svdflop += Crank_old__Arank * new_Crank;
+    unsigned long int newuflop = hicma_parsec_op_counts('o', tempmmv, new_Crank, Crank_old__Arank, 1);
+    unsigned long int newvflop = hicma_parsec_op_counts('o', new_Crank, tempmmv, Crank_old__Arank, 2);
+
+    cnt = qraflop + qrbflop + svdflop + newuflop + newvflop;
+    params_tlr->op_offband[es->th_id] += cnt;
+    params_tlr->op_offpath[es->th_id] += cnt;
+
+    return size;
+}
+
+/**
+ * @brief CPU GEMM C = C - A * B^T for a low-rank C, a low-rank A and a low-rank B
+ *
+ * The update and its recompression (HCORE). C and A, and B when low-rank, are
+ * stored as U then V; C is LOW_RANK_DP or LOW_RANK_SP and the operands are
+ * converted to its precision. When the rank of C grows, its buffer is
+ * reallocated through C_copy (unless --send_full_tile) and the new rank is
+ * written to Cr. Shared by the kernels of kinds 1, 5, 8, 9 and 10, which each
+ * carried a copy of it. The caller skips the update when a low-rank operand
+ * has rank 0.
+ *
+ * @param[in,out] C_copy data copy of C (its device_private is C)
+ * @param[in,out] Cr rank of C; @param[in] Ar, Br ranks of A and B (Br unused for a dense B)
+ * @return the size of C in bytes, for the caller's send size
+ */
+int hicma_parsec_core_gemm_lrC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
+        hicma_parsec_params_t *params_tlr,
+        parsec_execution_stream_t *es,
+        parsec_memory_pool_t *p_work,
+        parsec_memory_pool_t *p_work_full_dp,
+        parsec_memory_pool_t *p_work_full_sp,
+        parsec_memory_pool_t *p_work_uv_dp,
+        parsec_memory_pool_t *p_work_uv_sp,
+        parsec_data_copy_t *C_copy,
+        void *C, void *A, void *B,
+        void *Cr, void *Ar, void *Br,
+        int m, int n, int k,
+        int Arank, int Brank )
+{
+    int size = 0;
+    void *A_use = A, *B_use = B, *A_d, *A_s, *B_d, *B_s;
+
+    if(DEBUG_INFO) printf("GEMM (%d, %d, %d) : %d %d %d : C_LOW_RANK, A_LOW_RANK, B_LOW_RANK\n",
+        m, n, k, params_tlr->decisions[n*descA->lmt+m], params_tlr->decisions[k*descA->lmt+m], params_tlr->decisions[k*descA->lmt+n]);
+
+    int tempmmv = m == descA->mt-1 ? descA->m - m * descA->mb : descA->mb;
+    int ldamu = BLKLDD( descA, m );
+    int ldamv = BLKLDD( descA, m );
+
+    int Crank_old = ((int*)Cr)[0];
+    void *Au, *Av, *Bu, *Bv, *Cu, *Cv;
+
+    void *p_elem_work = NULL;
+    p_elem_work = parsec_private_memory_pop( p_work );
+
+    if( LOW_RANK_DP == params_tlr->decisions[n*descA->lmt+m] )
+    {
+        /* Convert datatype, A */
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
+            A_d = parsec_private_memory_pop( p_work_uv_dp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, Arank * 2, A, descA->mb, A_d, descA->mb );
+            A_use = A_d;
+        }
+
+        /* Convert datatype, B */
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+n] ) {
+            B_d = parsec_private_memory_pop( p_work_uv_dp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, Brank * 2, B, descA->mb, B_d, descA->mb );
+            B_use = B_d;
+        }
+
+        /* U and V pointer */
+        Au = (void *)A_use;
+        Av = (void *)A_use + descA->mb * Arank * sizeof(double);
+        Bu = (void *)B_use;
+        Bv = (void *)B_use + descA->mb * Brank * sizeof(double);
+        Cu = (void *)C;
+        Cv = (void *)C + descA->mb * Crank_old * sizeof(double);
+
+        /** Calls two-step hcore_gemm.
+          First step reveals ACTUAL_RANK.
+          Second step constructs new CU and CV.
+          Provided CU and CV buffers must have at least ACTUAL_RANK number of columns.
+         */
+        double* work_new;
+        double* _CU;
+        double* _CV;
+        int CU_ncols;
+        int new_UVrk;
+        double* newU;
+        int ld_newU;
+        double* qrtauA;
+        int CV_ncols;
+        double* newV;
+        int ld_newV;
+        double* qrtauB;
+        int use_CUV_clone;
+        double* CUclone;
+        int ld_CUclone;
+        double *_CU_save;
+        double* CVclone;
+        int ld_CVclone;
+        double* _CV_save;
+        flop_counter flops;
+        HCORE_dgemm_qr_svd( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (double)-1.0,
+                Au, Av, Ar, ldamu,
+                Bu, Bv, Br, ldamv,
+                (double)1.0,
+                Cu, Cv, Cr, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, p_elem_work,
+                &flops,
+                /** parameters that will be passed to HCORE_dgemm_ormqr */
+                &work_new,
+                &_CU,
+                &_CV,
+                &CU_ncols,
+                &new_UVrk,
+                &newU,
+                &ld_newU,
+                &qrtauA,
+                &CV_ncols,
+                &newV,
+                &ld_newV,
+                &qrtauB,
+                &use_CUV_clone,
+                &CUclone,
+                &ld_CUclone,
+                &_CU_save,
+                &CVclone,
+                &ld_CVclone,
+                &_CV_save
+                    );
+
+        /* If new_UVrk > Crank_old, re-allocate */
+        if( new_UVrk > Crank_old && !params_tlr->send_full_tile ) {
+            if( DEBUG_INFO ) printf("\nReallocate %d %d %d : C_LOW_RANK_DP, A_LOW_RANK, B_LOW_RANK\n\n", m, n, k);
+            if( NULL != C_copy->device_private )
+                free( C_copy->device_private ); 
+            C_copy->device_private = calloc( descA->mb * new_UVrk * 2, sizeof(double) );
+            C_copy->original->span = descA->mb * new_UVrk * 2 * sizeof(double);
+        }
+
+        /* Address for Cu and Cv to be copied to */
+        _CU_save = C_copy->device_private;
+        _CV_save = C_copy->device_private + descA->mb * new_UVrk * sizeof(double);
+
+        HCORE_dgemm_ormqr( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (double)-1.0,
+                Au, Av, Ar, ldamu,
+                (double)1.0,
+                Cu, Cv, Cr, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, work_new,
+                &flops,
+                /** parameters coming from HCORE_dgemm_qr_svd */
+                _CU,
+                _CV,
+                CU_ncols,
+                new_UVrk,
+                newU,
+                ld_newU,
+                qrtauA,
+                CV_ncols,
+                newV,
+                ld_newV,
+                qrtauB,
+                use_CUV_clone,
+                CUclone,
+                ld_CUclone,
+                _CU_save,
+                CVclone,
+                ld_CVclone,
+                _CV_save
+                    );
+
+        Cu = _CU_save;
+        Cv = _CV_save;
+
+        /* Update send size, how many bytes */
+        size = descA->mb * ((int *)Cr)[0] * 2 * sizeof(double);
+
+        /* Push back to mempool */
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] )
+            parsec_private_memory_push( p_work_uv_dp, A_d );
+
+        if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+n] )
+            parsec_private_memory_push( p_work_uv_dp, B_d );
+    }
+    else
+    {
+        /* Convert datatype, A */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
+            A_s = parsec_private_memory_pop( p_work_uv_sp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, Arank * 2, A, descA->mb, A_s, descA->mb );
+            A_use = A_s;
+        }
+
+        /* Convert datatype, B */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
+            B_s = parsec_private_memory_pop( p_work_uv_sp );
+            hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
+            LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, Brank * 2, B, descA->mb, B_s, descA->mb );
+            B_use = B_s;
+        }
+
+        /* U and V pointer */
+        Au = (void *)A_use;
+        Av = (void *)A_use + descA->mb * Arank * sizeof(float);
+        Bu = (void *)B_use;
+        Bv = (void *)B_use + descA->mb * Brank * sizeof(float);
+        Cu = (void *)C;
+        Cv = (void *)C + descA->mb * Crank_old * sizeof(float);
+
+        /** Calls two-step hcore_gemm.
+          First step reveals ACTUAL_RANK.
+          Second step constructs new CU and CV.
+          Provided CU and CV buffers must have at least ACTUAL_RANK number of columns.
+         */
+        float* work_new;
+        float* _CU;
+        float* _CV;
+        int CU_ncols;
+        int new_UVrk;
+        float* newU;
+        int ld_newU;
+        float* qrtauA;
+        int CV_ncols;
+        float* newV;
+        int ld_newV;
+        float* qrtauB;
+        int use_CUV_clone;
+        float* CUclone;
+        int ld_CUclone;
+        float* _CU_save;
+        float* CVclone;
+        int ld_CVclone;
+        float* _CV_save;
+        flop_counter flops;
+        HCORE_sgemm_qr_svd( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (float)-1.0,
+                Au, Av, Ar, ldamu,
+                Bu, Bv, Br, ldamv,
+                (float)1.0,
+                Cu, Cv, Cr, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, p_elem_work,
+                &flops,
+                /** parameters that will be passed to HCORE_dgemm_ormqr */
+                &work_new,
+                &_CU,
+                &_CV,
+                &CU_ncols,
+                &new_UVrk,
+                &newU,
+                &ld_newU,
+                &qrtauA,
+                &CV_ncols,
+                &newV,
+                &ld_newV,
+                &qrtauB,
+                &use_CUV_clone,
+                &CUclone,
+                &ld_CUclone,
+                &_CU_save,
+                &CVclone,
+                &ld_CVclone,
+                &_CV_save
+                    );
+
+        /* If new_UVrk > Crank_old, re-allocate */
+        if( new_UVrk > Crank_old && !params_tlr->send_full_tile ) {
+            if( DEBUG_INFO ) printf("\nReallocate %d %d %d : C_LOW_RANK_SP, A_LOW_RANK, B_LOW_RANK\n\n", m, n, k);
+            if( NULL != C_copy->device_private )
+                free( C_copy->device_private ); 
+            C_copy->device_private = calloc( descA->mb * new_UVrk * 2, sizeof(float) );
+            C_copy->original->span = descA->mb * new_UVrk * 2 * sizeof(float);
+        }
+
+        /* Address for Cu and Cv to be copied to */
+        _CU_save = C_copy->device_private;
+        _CV_save = C_copy->device_private + descA->mb * new_UVrk * sizeof(float);
+
+        HCORE_sgemm_ormqr( PlasmaNoTrans, PlasmaTrans,
+                tempmmv, // ASSUMPTION: For a tile, if nrows<ncols, storage is ncols for both U and V
+                tempmmv,
+                (float)-1.0,
+                Au, Av, Ar, ldamu,
+                (float)1.0,
+                Cu, Cv, Cr, ldamu,
+                params_tlr->fixedrk, params_tlr->maxrank, params_tlr->compmaxrank, params_tlr->fixedacc, work_new,
+                &flops,
+                /** parameters coming from HCORE_dgemm_qr_svd */
+                _CU,
+                _CV,
+                CU_ncols,
+                new_UVrk,
+                newU,
+                ld_newU,
+                qrtauA,
+                CV_ncols,
+                newV,
+                ld_newV,
+                qrtauB,
+                use_CUV_clone,
+                CUclone,
+                ld_CUclone,
+                _CU_save,
+                CVclone,
+                ld_CVclone,
+                _CV_save
+                    );
+
+        Cu = _CU_save;
+        Cv = _CV_save;
+
+        /* Update send size, how many bytes */
+        size = descA->mb * ((int *)Cr)[0] * 2 * sizeof(float);
+
+        /* Push back to mempool */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] )
+            parsec_private_memory_push( p_work_uv_sp, A_s );
+
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] )
+            parsec_private_memory_push( p_work_uv_sp, B_s );
+    }
+
+    /* Update new rank */
+    parsec_private_memory_push( p_work, p_elem_work );
+    int Crank_new = ((int*)Cr)[0];
+    if(DEBUG_INFO) printf("Cr value in DGEMM (%d, %d, %d): %d\n", m, n, k, ((int *)Cr)[0]);
+
+    /* Operation count */
+    int Crank_old__Arank = Crank_old + Arank;
+    unsigned long int cnt = 0;
+    /// QR([CU AU])
+    unsigned long int qraflop = hicma_parsec_op_counts('q', tempmmv, Crank_old__Arank, 0, 0);///ASSUMPTION:tempmmv is not totally correct if nrowsC<ncolsC
+    /// AV*BV^T
+    unsigned long int qrbflop = hicma_parsec_op_counts('m', Arank, Brank, tempmmv, 0);
+    /// (AV*BV^T) * BU^T
+    qrbflop += hicma_parsec_op_counts('m', Arank, tempmmv, Brank, 0);
+    qrbflop += hicma_parsec_op_counts('q', tempmmv, Crank_old__Arank, 0, 0);  
+    unsigned long int svdflop = hicma_parsec_op_counts('r', Crank_old__Arank, Crank_old__Arank, 2, 0);// trmm is used
+    svdflop += hicma_parsec_op_counts('s', Crank_old__Arank, 0, 0, 0);
+    svdflop += Crank_old__Arank * Crank_new; 
+    unsigned long int newuflop = hicma_parsec_op_counts('o', tempmmv, Crank_new, Crank_old__Arank, 1);  
+    unsigned long int newvflop = hicma_parsec_op_counts('o', Crank_new, tempmmv, Crank_old__Arank, 2); 
+
+    cnt = qraflop + qrbflop + svdflop + newuflop + newvflop;
+
+    params_tlr->op_offband[es->th_id] += cnt;
+    params_tlr->op_offpath[es->th_id] += cnt;
+
+    return size;
 }
 
 
@@ -3966,15 +4690,19 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         }
 
     } else if( DENSE_HP == new_decision ){
+        /* 1 except on HIP, see hicma_fp16_operand_scale */
+        const float scale_A = hicma_fp16_operand_scale(Anorm);
+        const float scale_B = hicma_fp16_operand_scale(Bnorm);
+        const float unscale = 1.0f / (scale_A * scale_B);
 
         /* Convert datatype, A */
         if( DENSE_DP == Aprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            double2half_GPU( tempmm, tempnn, A, descA->mb, A_h, descA->mb, cuda_stream->cuda_stream );
+            HICMA_D2H_SCALED( tempmm, tempnn, A, descA->mb, A_h, descA->mb, scale_A, cuda_stream->cuda_stream );
             A_use = A_h;
         } else if( DENSE_SP == Aprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            float2half_GPU( tempmm, tempnn, A, descA->mb, A_h, descA->mb, cuda_stream->cuda_stream );
+            HICMA_S2H_SCALED( tempmm, tempnn, A, descA->mb, A_h, descA->mb, scale_A, cuda_stream->cuda_stream );
             A_use = A_h;
         } else {
             fprintf(stderr, "Precision A is not correct: %d %d %d (%u)!\n", m, n, k, (unsigned)Aprecision);
@@ -3984,11 +4712,11 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         /* Convert datatype, B */
         if( DENSE_DP == Bprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            double2half_GPU( tempmm, tempnn, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
+            HICMA_D2H_SCALED( tempmm, tempnn, B, descA->mb, B_h, descA->mb, scale_B, cuda_stream->cuda_stream );
             B_use = B_h;
         } else if( DENSE_SP == Bprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            float2half_GPU( tempmm, tempnn, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
+            HICMA_S2H_SCALED( tempmm, tempnn, B, descA->mb, B_h, descA->mb, scale_B, cuda_stream->cuda_stream );
             B_use = B_h;
         } else {
             fprintf(stderr, "Precision B is not correct: %d %d %d (%u)!\n", m, n, k, (unsigned)Bprecision);
@@ -3997,7 +4725,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
         /* HGEMM */
         if( DENSE_DP == params_tlr->decisions[idx_C] ) {
-            float alpha = 1.0f, beta = 0.0f;
+            float alpha = unscale, beta = 0.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
                     tempmm, tempnn, descA->mb,
                     &alpha, A_use, CUDA_R_16F, ldam,
@@ -4011,7 +4739,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
             sub_float_from_double_GPU(tempmm, tempnn, C_s, C, cuda_stream->cuda_stream);
         } else {
-            float alpha = -1.0f, beta = 1.0f;
+            float alpha = -unscale, beta = 1.0f;
             status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
                     tempmm, tempnn, descA->mb,
                     &alpha, A_use, CUDA_R_16F, ldam,
@@ -4232,7 +4960,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         }
 
         /* Convert datatype, B */
-        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] ) {
+        if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             float2double_GPU( descA->mb, descA->nb, B, descA->mb, B_d, descA->mb, cuda_stream->cuda_stream );
             B_use = B_d;
@@ -4329,9 +5057,17 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         Au = (void *)A_use;
         Av = (void *)A_use + descA->mb * Arank * sizeof(float) / 2;
 
+        /* FP16 GEMM variant of this C tile, from decisions_gemm_gpu as in its
+         * dense GEMMs (0x8 or 0x10 here, hicma_parsec_init): 0x10 keeps an FP16
+         * C in FP16 from the first to the last update and computes in FP16; an
+         * FP8 C stays in FP32, as its FP8 GEMMs expect */
+        const int variant = params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] & MASK_ONLY_FP16;
+        const int hp_C = DENSE_HP == params_tlr->decisions[n*descA->lmt+m];
+        const int c16 = hp_C && (MASK_TF16_A16_B16_C16_OP16 == variant || MASK_TF16_A16_B16_C16_OP32 == variant);
+        const int compute16 = hp_C && MASK_TF16_A16_B16_C16_OP16 == variant;
+
         /* First local GEMM convert C from single to half */
-        if( 0 == k && (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP32
-                    || params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16) ) {
+        if( 0 == k && c16 ) {
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             float2half_GPU( descA->mb, descA->nb, C, descA->mb, C_h, descA->mb, cuda_stream->cuda_stream );
@@ -4343,14 +5079,13 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         /* tmp_mbr = trans(Av) * trans(B) */
         float alpha = 1.0f;
         float beta = 0.0f;
-        const int compute16 = 0 != (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16);
         char alphah[16], betah[16];
         status = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_T,
                 (int64_t)Arank, (int64_t)descA->mb, (int64_t)descA->mb,
                 HICMA_GEMM_SCALAR(compute16, alpha, alphah), Av, CUDA_R_16F, (int64_t)descA->mb,
                         B_use,       CUDA_R_16F, (int64_t)descA->mb,
                 HICMA_GEMM_SCALAR(compute16, beta, betah), buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         /* C = C - Au * tmp_mbr */
         alpha = -1.0f;
@@ -4359,12 +5094,11 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Arank,
                 HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au, CUDA_R_16F, (int64_t)descA->mb,
                         buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                HICMA_GEMM_SCALAR(compute16, beta, betah), C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
-                (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                HICMA_GEMM_SCALAR(compute16, beta, betah), C,           c16? CUDA_R_16F: CUDA_R_32F, (int64_t)descA->mb,
+                compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         /* After last local GEMM convert C from half to single */
-        if( n-1 == k && (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP32
-                    || params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16) ) {
+        if( n-1 == k && c16 ) {
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             half2float_GPU( descA->mb, descA->nb, C, descA->mb, C_s, descA->mb, cuda_stream->cuda_stream );
@@ -4612,14 +5346,17 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             A_use = A_h;
         }
 
-        /* Convert datatype, B */
-        if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
+        /* Convert datatype, B: low-rank, U and V of rank Brank (this was the
+         * dense conversion of a full tile, which read the FP64 U and V of a
+         * LOW_RANK_DP B as FP32: wrong results or a crash in every GPU run
+         * where an FP16 tile gets a low-rank x low-rank update) */
+        if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            double2half_GPU(   descA->mb, descA->nb, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
+            double2half_GPU(   descA->mb, Brank * 2, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
             B_use = B_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            float2half_GPU(   descA->mb, descA->nb, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
+            float2half_GPU(   descA->mb, Brank * 2, B, descA->mb, B_h, descA->mb, cuda_stream->cuda_stream );
             B_use = B_h;
         }
 
@@ -4629,9 +5366,17 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         Bu = (void *)B_use;
         Bv = (void *)B_use + descA->mb * Brank * sizeof(float) / 2;
 
+        /* FP16 GEMM variant of this C tile, from decisions_gemm_gpu as in its
+         * dense GEMMs (0x8 or 0x10 here, hicma_parsec_init): 0x10 keeps an FP16
+         * C in FP16 from the first to the last update and computes in FP16; an
+         * FP8 C stays in FP32, as its FP8 GEMMs expect */
+        const int variant = params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] & MASK_ONLY_FP16;
+        const int hp_C = DENSE_HP == params_tlr->decisions[n*descA->lmt+m];
+        const int c16 = hp_C && (MASK_TF16_A16_B16_C16_OP16 == variant || MASK_TF16_A16_B16_C16_OP32 == variant);
+        const int compute16 = hp_C && MASK_TF16_A16_B16_C16_OP16 == variant;
+
         /* First local GEMM convert C from single to half */
-        if( 0 == k && (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP32
-                    || params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16) ) {
+        if( 0 == k && c16 ) {
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             float2half_GPU( descA->mb, descA->nb, C, descA->mb, C_h, descA->mb, cuda_stream->cuda_stream );
@@ -4643,14 +5388,13 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         /* tmp_rr = trans(Av) * Bv */
         float alpha = 1.0f;
         float beta = 0.0f;
-        const int compute16 = 0 != (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16);
         char alphah[16], betah[16];
         status = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N,
                 (int64_t)Arank, (int64_t)Brank, (int64_t)descA->mb,
                 HICMA_GEMM_SCALAR(compute16, alpha, alphah), Av,          CUDA_R_16F, (int64_t)descA->mb,
                         Bv,          CUDA_R_16F, (int64_t)descA->mb,
                 HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_rr,   CUDA_R_16F, (int64_t)Arank,
-                (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         if( Arank > Brank ) {
             /* tmp_mbr = Au * tmp_rr */
@@ -4661,7 +5405,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au,          CUDA_R_16F, (int64_t)descA->mb,
                             buffer_rr,   CUDA_R_16F, (int64_t)Arank,
                     HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
-                    (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
             /* C = C - tmp_mbr * trans(Bu) */
             alpha = -1.0f;
@@ -4670,8 +5414,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Brank,
                     HICMA_GEMM_SCALAR(compute16, alpha, alphah), buffer_mbr,  CUDA_R_16F, (int64_t)descA->mb,
                             Bu,          CUDA_R_16F, (int64_t)descA->mb,
-                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
-                    (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           c16? CUDA_R_16F: CUDA_R_32F, (int64_t)descA->mb,
+                    compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
         } else {
             /* tmp_mbr = tmp_rr * trans(Bu) */
@@ -4682,7 +5426,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     HICMA_GEMM_SCALAR(compute16, alpha, alphah), buffer_rr,   CUDA_R_16F, (int64_t)Arank,
                             Bu,          CUDA_R_16F, (int64_t)descA->mb,
                     HICMA_GEMM_SCALAR(compute16, beta, betah),  buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                    (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 
             /* C = C - Au * tmp_mbr */
             alpha = -1.0f;
@@ -4691,13 +5435,12 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     (int64_t)descA->mb, (int64_t)descA->mb, (int64_t)Arank,
                     HICMA_GEMM_SCALAR(compute16, alpha, alphah), Au,          CUDA_R_16F, (int64_t)descA->mb,
                             buffer_mbr,  CUDA_R_16F, (int64_t)Arank,
-                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C32_OP32)? CUDA_R_32F: CUDA_R_16F, (int64_t)descA->mb,
-                    (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16)? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    HICMA_GEMM_SCALAR(compute16, beta, betah),  C,           c16? CUDA_R_16F: CUDA_R_32F, (int64_t)descA->mb,
+                    compute16? CUBLAS_COMPUTE_16F: CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
         }
 
         /* After last local GEMM convert C from half to single */
-        if( n-1 == k && (params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP32
-                    || params_tlr->tensor_gemm & MASK_TF16_A16_B16_C16_OP16) ) {
+        if( n-1 == k && c16 ) {
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             half2float_GPU( descA->mb, descA->nb, C, descA->mb, C_s, descA->mb, cuda_stream->cuda_stream );

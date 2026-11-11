@@ -28,7 +28,7 @@
  * - PaRSEC task-based parallel execution for large matrices
  * - Bit manipulation optimizations for half precision conversions
  * 
- * @version 1.0.0
+ * @version 0.2.0
  * @see hicma_parsec_internal.h for internal HICMA PaRSEC definitions
  */
 
@@ -161,19 +161,6 @@ int parsec_convert_i2d(parsec_context_t *parsec,
  * @return 0 on success, non-zero on failure
  */
 int parsec_convert_s2i(parsec_context_t *parsec,
-                         parsec_tiled_matrix_t *A, int intype);
-
-/**
- * @brief Convert integer matrix to single precision format
- * 
- * Converts an integer matrix to single precision format.
- * 
- * @param[in] parsec PaRSEC context for task scheduling and execution
- * @param[in] A Tiled matrix to convert
- * @param[in] intype Source integer type (e.g., 8, 16, 32, 64 for int8_t, int16_t, int32_t, int64_t)
- * @return 0 on success, non-zero on failure
- */
-int parsec_convert_i2s(parsec_context_t *parsec,
                          parsec_tiled_matrix_t *A, int intype);
 
 /**

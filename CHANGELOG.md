@@ -17,7 +17,8 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   capability 8.9 or higher.
 - Mixed-precision TRMM (`testing_trmm_mp`), with stochastic rounding
   (`--enable_stochastic_rounding`) and FP32 accumulation (`--accumulation_fp32`).
-- DPLASMA and PaRSEC moved to the ICLDisco master branches.
+- DPLASMA and PaRSEC moved to the ICLDisco master branches (PaRSEC `2c16c652e`,
+  which includes ICLDisco/parsec#814, plus the fork's commits).
 
 ### Correctness
 
@@ -79,8 +80,9 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   Negative sizes are refused; a `--P`/`--Q` that does not cover the
   processes is reported before the grid is chosen.
 - Refused instead of silently miscomputed: `--enable_stochastic_rounding` with
-  kinds 8, 9, 10; `--datatype_convert 2` without GPUs; kinds 1 to 4 with GPUs
-  on HIP; a half-precision band on CPU-only runs of kind 3. Kind 3 with
+  kinds 8, 9 and 10; kinds 1 to 4 with GPUs on HIP. Changed with a
+  message instead: `--datatype_convert 2` without GPUs runs in mode 0, and a
+  half-precision band in CPU-only runs of kind 3 is widened to FP32. Kind 3 with
   `--datatype_convert 2` runs in the receiver mode: it does not implement the
   sender conversion, and with a one-tile FP64 band its GPU TRSM read the FP64
   diagonal factor as FP32.
@@ -97,6 +99,15 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   the Hamming GPU kernel prototypes match their definitions.
 - Resource leaks: memory-pool structs of every Cholesky taskpool, GPU device
   index arrays, the cuBLASLt/cuSOLVER setup failures now reported.
+- Kind 10 on AMD GPUs: the FP16 matrix instructions of gfx90a (MI200) flush
+  FP16 subnormal inputs (|x| < 6.1e-5) to zero, and the run-time decision picks
+  FP16 for a GEMM exactly when its operands are small, so those updates were
+  lost: residual 1.3e-6 on an MI210 where the A100 gives 1.0e-8, and 2.5e-7
+  against 1.9e-13 on the CPU with `--sigma 1e-4` (`gpu_runtime_decision`
+  and `gpu_runtime_admem` failed). On HIP the FP16 operands of the run-time
+  GEMM are scaled by powers of two from their Frobenius norms and the GEMM's
+  alpha divides the scales out (exact): 1.5e-8 and 9.1e-11. CUDA builds are
+  unchanged.
 
 ### Architecture and maintenance
 
@@ -115,6 +126,24 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - The ten Cholesky wrappers share `src/kernels/potrf_common.{c,h}` (timing
   hooks, chore selection by device type, memory pools, GPU discovery, driver);
   7250 lines of wrapper code became 2500. The JDF bodies are untouched.
+- The CPU GEMM into a low-rank tile, 665 lines pasted in the kernels of kinds
+  1, 5, 8, 9 and 10, is two functions:
+  `hicma_parsec_core_gemm_lrC_lrA_{denseB,lrB}_cpu`. Kind 1's copy did not
+  count its datatype conversions; `Number_of_Datatype_Conversions` of kind-1
+  runs is now complete (larger than before).
+- One rule places the tiles on the GPUs for every Cholesky kind and for the
+  warm-up, `hicma_parsec_gpu_of_tile`, replacing four per-kind rules and a
+  fifth in the warm-up: the `gpu_rows x gpu_cols` grid for a dense matrix
+  (1 to 10 % faster than by row or by column on four V100s), by column when
+  only a band is dense, both on the tile's position among the tiles of its
+  rank. The rules of kinds 1 to 4 used global tile indices: with two ranks
+  of four GPUs, two GPUs of each rank ran 61 % of its GPU tasks and the
+  other two 10 % (kind 3; 16 to 20 % each now).
+- These three changes take 6,076 lines out of `src/` (888 added, 6,964
+  removed); its code lines that sit in duplicated runs of 25 lines or more
+  went from 8,013 of 30,775 to 4,177 of 26,879 (`docs/code-review.md`,
+  section 13). Timings are unchanged (old against new, interleaved, on CPUs,
+  an H100 and four V100s: `docs/release-readiness.md`, section 5.17).
 - Per-core and per-GPU statistics arrays are allocated once, after device
   discovery.
 - Dead code removed: 14 unreferenced JDFs and sources (`copy2double`,
@@ -205,8 +234,8 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   the prefix's lib dir, the directories of MPI/GSL/hwloc): with RUNPATH
   semantics a library's dependencies are searched with its own path, and the
   installed `libhicma_parsec.so` could not find `libdplasma.so.2` without
-  `LD_LIBRARY_PATH`. A BLAS outside the system directories still needs
-  `LD_LIBRARY_PATH` (CMake does not record the MKL directory).
+  `LD_LIBRARY_PATH`. The BLAS/LAPACKE directories are recorded as well (see
+  above).
 - `HICMA_PARSEC_GENOMICS` option: the genomics drivers are built only when it
   is on (they need a CUDA build: the genomics kernels have no HIP bodies); the
   default build no longer ships binaries that cannot run. The Cholesky CTest
@@ -247,6 +276,50 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - `.gitignore` covers build trees, logs and editor state; LICENSE placeholder
   removed.
 
+### GPU GEMM variants (`--tensor_gemm`)
+
+- The option was a bitmask of mutually exclusive choices that each GEMM body
+  read bit by bit, unchecked. On a GPU: no FP16 variant (`0x3`) or two
+  (`0x18`) gave wrong results in kind 3 (residual 43) and aborted kind 5
+  mid-run; BF16 gave wrong results in kind 3; with `--adaptive_decision`
+  the option was ignored, and with `0x10` in a TLR run the dense and the
+  low-rank GEMMs of one tile disagreed on the type of C (NaNs, then a
+  crash); `0x80` in the Cholesky exited 0 without factorizing.
+- `--tensor_gemm_hp` names the variant of the FP16 tiles and
+  `--tensor_gemm_sp` FP32 or TF32 for the FP32 tiles (`TODOs` item 12);
+  `--tensor_gemm` remains the combined form (one FP16 variant, plus 0x4 for
+  TF32; 0x1 and 0x2 accepted, no effect), and the new options override its
+  parts. `hicma_parsec_init` refuses malformed values and the variants a
+  path does not implement; the GEMM bodies derive operand, C and compute
+  types from the one variant (`HICMA_FP16_GEMM`); the adaptive decisions use
+  it and TF32. The default computes as before (validation matrix identical).
+- An independent review of the change found more paths that disagreed or
+  were unchecked, now handled: BF16 with `--datatype_convert 2` read the
+  FP16 tiles it sends as BF16 (residual 84); the TRMM drivers skipped the
+  value check, so `--tensor_gemm_hp 0x80` was ignored there; the low-rank
+  GEMMs now take the variant of their C tile from `decisions_gemm_gpu`, as
+  the dense GEMMs do, and keep an FP8 C in FP32; 0x10 is refused when a
+  low-rank tile has rank 0 (its skipped update would skip C's conversion);
+  kind 10 accepts every variant unless the decisions are made at run time.
+- GPU runs with a static FP16 band and low-rank tiles (kinds 1 and 5) gave
+  wrong results (residuals 10 to 59) or segfaulted, also with 0.1.0's code.
+  In the FP16 branch of `hicma_parsec_core_gemm_denseC_lrA_lrB_gpu` the
+  low-rank B (U and V of rank Brank) was converted as a dense mb x nb tile,
+  reading a LOW_RANK_DP B's FP64 bytes as FP32 and past its buffer; every
+  FP16 tile with a low-rank x low-rank update received garbage. It is now
+  converted as U and V, like A; residuals 4.3e-5 (FP32 band: 2.1e-5, CPU:
+  3.5e-5), and two ranks agree with one.
+- On GPUs with FP8 (H100), kind 8 with an FP8 band and low-rank tiles gave
+  wrong results (residual 1.5e-2) or crashed: the low-rank GEMMs, CPU and
+  GPU, converted a dense operand from FP32 only when it was SP or HP, so an
+  FP8 tile (stored and sent as FP32 like them) was read as FP64. Thirteen
+  conditions in five kernels and the core file now include DENSE_FP8;
+  residual 1.6e-5.
+- New CTest cases: BF16 with FP32 and with BF16 C, TF32, adaptive TLR with
+  FP16 C, a static FP16 band with low-rank tiles in kinds 5 and 1, an FP8
+  band with low-rank tiles in kind 8 (GPU), and the start-up refusal of
+  `0x18` (CPU); `scripts/test_CI.sh` runs them too.
+
 ### Usability (external-user pass)
 
 - `--nruns n` crashed in TLR runs: run 2 factorized run 1's factor, whose
@@ -265,8 +338,68 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   `git describe` revision are printed (`GITHASH` was never set).
 - Internal set-up notes print with `--verbose 1` only; two invalid-option
   exits returned 0.
+- `--gpus` above the usable GPUs, or on a build without GPU support, used
+  fewer silently (the note needed `--verbose 2`); and several processes per
+  node each taking all its cores (`--bind-to none`) went unnoticed. Rank 0
+  now says so in both cases.
+- Several GPUs that cannot all read each other directly (8-GPU servers
+  whose cross-socket pairs have no NVLink) make PaRSEC copy every GPU task's
+  output to host memory: four GPUs across two sockets ran a dense N=40960
+  four times slower than four linked ones. Rank 0 says so and points to
+  `nvidia-smi topo -m` and `CUDA_VISIBLE_DEVICES`.
 - `README.md` has a quick start; `scripts/build_release.sh --help` states
   its default build type (RelWithDebInfo).
+
+- `-DBLA_VENDOR=OpenBLAS` stopped the configure step in STARS-H, whose
+  find module names the vendor `Open`; the top-level CMake translates it for
+  STARS-H and HCORE. Checked with OpenBLAS 0.3.28 on a node that also has
+  MKL: every component links OpenBLAS, CTest 48 / 48.
+
+### Frontier pass (HIP on MI210 / MI250X)
+
+- The machine scripts took their first argument as the build directory even
+  when it was a CMake option: `install_icl.sh -DFOO=ON` configured with an
+  empty build directory and dropped the option. A first argument starting
+  with `-` now goes to CMake and the build directory stays the default.
+- `scripts/test_CI.sh` and `scripts/validation_matrix.sh` pass
+  `--oversubscribe` (and `--bind-to none`) only to Open MPI's `mpirun`;
+  MPICH's refuses them.
+- `potrf_autoband_3d` (band auto-tuning, kind 4) is registered with CTest; it
+  ran only in `scripts/test_CI.sh`.
+- A passing check prints its residual and bound (`Check passed: ...`), as a
+  failed one did.
+- `--tensor_gemm_sp 0x4` (TF32) on a HIP build warns that AMD GPUs run those
+  GEMMs in FP32.
+- `--band_size_termination`: the help gave "default 3.0, on GPU"; the default
+  is 0.67 and the value is used on CPUs only (with GPUs the factor comes from
+  the performance model).
+- The installed headers carry `@version 0.2.0` (they said 1.0.0).
+- AMD GPUs flush FP16 subnormals in their FP16 GEMMs (see the kind-10 entry
+  under Correctness). In the adaptive kinds 5, 8 and 9 the FP16 tiles hold
+  small entries, so on an MI210 and an MI250X an adaptive kind-5 run at
+  N=30720 gave 1.0e-5 for `--fixedacc 1e-8`, and `gpu_dense_adaptive` failed
+  now and then (1.9e-6, 2.8e-5). The same tiles in BF16
+  (`--tensor_gemm_hp 0x20`) give 1.2e-8. `--tensor_gemm` keeps choosing and
+  the default stays FP16; a HIP run whose decisions produce FP16 tiles says
+  how many and points to 0x20, and the HIP builds' adaptive GPU tests use it.
+- With a BF16 variant (0x20, 0x40) the adaptive decisions use BF16's epsilon
+  (3.91e-3) instead of FP16's: BF16 tiles chosen with FP16's threshold missed
+  `--fixedacc` by up to 8x. Static bands are unchanged.
+- HIP: every rocBLAS/rocSOLVER handle is set up before the factorization.
+  Their first calls happened inside it: the first dense factorization at
+  N=8192 took 0.52 s on an MI210 and the next ones 0.055 s. Now the first one
+  takes 0.058 s; at N=30720 FP64 matches DPLASMA (0.93 s) and mixed precision
+  is faster than FP64 (adaptive 0.70 s, FP16 band 0.55 s), where it was slower.
+- The message for a GPU handle that cannot be created names
+  `device_hip_memory_use` on HIP.
+- Multi-rank GPU runs under Cray MPICH (Frontier) aborted at the first
+  transfer (`process_vm_readv: Bad address`): PaRSEC sent from GPU memory, and
+  GPU runs allocate host tiles with `hipHostMalloc`, neither of which Cray
+  MPICH reads without `MPICH_GPU_SUPPORT_ENABLED=1` and its GTL library.
+  Without them HiCMA-X keeps remote transfers in host memory and, when it
+  initializes MPI, sets `MPICH_SMP_SINGLE_COPY_MODE=NONE`
+  (`PARSEC_MCA_mpi_gpu_aware` and a user-set mode still win). With GTL and
+  the variable set, two ranks with one MI250X GCD each pass as they are.
 
 ### Documentation
 
@@ -276,9 +409,11 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 ### Known limitations (see `docs/release-readiness.md`)
 
 - Cholesky drivers need `N % NB == 0`.
-- Kinds 1 to 4 have no HIP bodies. HIP builds are compiled and their CPU cases
-  run (Frontier, gfx90a); HIP GPU execution is not validated.
-- `--enable_stochastic_rounding` is not implemented for kinds 8 to 10.
+- Kinds 1 to 4 have no HIP bodies. HIP GPU runs were validated on Frontier
+  (MI210, MI250X; `docs/release-readiness.md`, section 5.15).
+- AMD GPUs flush FP16 subnormals in their FP16 GEMMs: use
+  `--tensor_gemm_hp 0x20` (BF16) with adaptive precisions in the dense layout.
+- `--enable_stochastic_rounding` is not implemented for kinds 8, 9 and 10.
 - The CPU and GPU runtime-decision GEMMs use different storage policies for
   FP16 updates.
 - Mixed-precision runs reach the accuracy of the precisions they use, not an

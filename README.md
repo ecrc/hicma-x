@@ -44,7 +44,8 @@ HiCMA-X, formerly HiCMA-PaRSEC, i.e., Hierarchical Computations on Manycore Arch
 ## Quick start
 
 MPI and a BLAS/LAPACKE that is safe to call from several threads (MKL
-sequential, or OpenBLAS with `OPENBLAS_NUM_THREADS=1`) come from the system;
+sequential, or a threaded OpenBLAS with `OPENBLAS_NUM_THREADS=1`; a sequential
+OpenBLAS needs `USE_LOCKING=1`) come from the system;
 PaRSEC, DPLASMA, STARS-H and HCORE are built from the submodules.
 
 ```bash
@@ -55,8 +56,8 @@ cmake --build build
 ctest --test-dir build -L hicma -LE gpu
 ```
 
-A tile low-rank Cholesky in FP64, checked; add `--gpus 1` on a GPU build,
-which otherwise runs on the CPU:
+A tile low-rank Cholesky in FP64, checked; add `--gpus 1` on a CUDA build,
+which otherwise runs on the CPU (kinds 1 to 4 have no HIP GPU bodies):
 
 ```bash
 build/tests/testing_potrf_tlr --N 8192 --NB 512 --kind_of_problem 2 --kind_of_cholesky 2 --band_dense 1 --fixedacc 1e-8 --maxrank 150 --check 1
