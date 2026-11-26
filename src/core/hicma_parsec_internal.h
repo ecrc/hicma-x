@@ -57,7 +57,7 @@
 #include <stdlib.h>    /**< Standard library functions */
 #include <stdio.h>     /**< Standard I/O functions */
 #include <string.h>    /**< String manipulation functions */
-#include <pthread.h>   /**< Mutex of the GPU operand caches */
+#include <pthread.h>   /**< Mutexes of the GPU and host operand caches */
 
 /* ============================================================================
  * System definitions
@@ -165,6 +165,70 @@ typedef struct parsec_cuda_exec_stream_s parsec_cuda_exec_stream_t;
 #include <parsec/utils/zone_malloc.h>      /**< Zone-based memory allocation */
 #include "hicma_parsec_hip_cuda.h"         /**< HIP-CUDA compatibility layer (brings the HIP device types) */
 #endif
+
+/* ============================================================================
+ * GPU library status checks
+ * ============================================================================ */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#define HICMA_GPU_BLAS_NAME             "hipBLAS"
+#define HICMA_GPU_BLAS_STRING(s_)       hipblasStatusToString(s_)
+#define HICMA_GPU_SOLVER_NAME           "rocSOLVER"
+#define HICMA_GPU_SOLVER_STRING(s_)     rocblas_status_to_string(s_)
+#define HICMA_GPU_SOLVER_SUCCESS        rocblas_status_success
+typedef rocblas_status hicma_gpu_solver_status_t;   /**< rocsolver_* return a rocBLAS status */
+#else
+#define HICMA_GPU_BLAS_NAME             "cuBLAS"
+#define HICMA_GPU_BLAS_STRING(s_)       cublasGetStatusString(s_)
+#define HICMA_GPU_SOLVER_NAME           "cuSOLVER"
+#define HICMA_GPU_SOLVER_STRING(s_)     hicma_cusolver_status_string(s_)
+#define HICMA_GPU_SOLVER_SUCCESS        CUSOLVER_STATUS_SUCCESS
+typedef cusolverStatus_t hicma_gpu_solver_status_t;
+
+/** cuSOLVER has no status-string function */
+static inline const char *hicma_cusolver_status_string(cusolverStatus_t s)
+{
+    switch( s ) {
+        case CUSOLVER_STATUS_NOT_INITIALIZED:           return "CUSOLVER_STATUS_NOT_INITIALIZED";
+        case CUSOLVER_STATUS_ALLOC_FAILED:              return "CUSOLVER_STATUS_ALLOC_FAILED";
+        case CUSOLVER_STATUS_INVALID_VALUE:             return "CUSOLVER_STATUS_INVALID_VALUE";
+        case CUSOLVER_STATUS_ARCH_MISMATCH:             return "CUSOLVER_STATUS_ARCH_MISMATCH";
+        case CUSOLVER_STATUS_EXECUTION_FAILED:          return "CUSOLVER_STATUS_EXECUTION_FAILED";
+        case CUSOLVER_STATUS_INTERNAL_ERROR:            return "CUSOLVER_STATUS_INTERNAL_ERROR";
+        case CUSOLVER_STATUS_MATRIX_TYPE_NOT_SUPPORTED: return "CUSOLVER_STATUS_MATRIX_TYPE_NOT_SUPPORTED";
+        case CUSOLVER_STATUS_NOT_SUPPORTED:             return "CUSOLVER_STATUS_NOT_SUPPORTED";
+        default:                                        return "unknown cuSOLVER status";
+    }
+}
+#endif
+
+/** Abort with the call site when a cuBLAS or cuBLASLt call (hipBLAS on HIP)
+ *  of a GPU kernel fails. The kernels enqueue their work and return, so a
+ *  failed call leaves a tile without its update and the factor wrong; a
+ *  failure means a wrong argument, a broken handle or a dead GPU context,
+ *  not a condition to recover from (as HICMA_OMC for OmniCast). */
+#define HICMA_CUBLAS(call) do {                                                    \
+        cublasStatus_t hicma_cublas_status_ = (call);                              \
+        if( CUBLAS_STATUS_SUCCESS != hicma_cublas_status_ ) {                      \
+            fprintf(stderr, "%s:%d: " HICMA_GPU_BLAS_NAME ": %s (status %d)\n",    \
+                    __FILE__, __LINE__, HICMA_GPU_BLAS_STRING(hicma_cublas_status_), \
+                    (int)hicma_cublas_status_);                                    \
+            abort();                                                               \
+        }                                                                          \
+    } while(0)
+
+/** The same for cuSOLVER (rocSOLVER on HIP). A matrix that is not positive
+ *  definite is not a failure here: POTRF reports it in its info argument. */
+#define HICMA_CUSOLVER(call) do {                                                  \
+        hicma_gpu_solver_status_t hicma_cusolver_status_ = (call);                 \
+        if( HICMA_GPU_SOLVER_SUCCESS != hicma_cusolver_status_ ) {                 \
+            fprintf(stderr, "%s:%d: " HICMA_GPU_SOLVER_NAME ": %s (status %d)\n",  \
+                    __FILE__, __LINE__, HICMA_GPU_SOLVER_STRING(hicma_cusolver_status_), \
+                    (int)hicma_cusolver_status_);                                  \
+            abort();                                                               \
+        }                                                                          \
+    } while(0)
+#endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
 /* ============================================================================
  * C++ compatibility
@@ -674,8 +738,9 @@ typedef struct hicma_parsec_params_s {
     int fp8;                  /**< --fp8: 1 (default) use FP8 GEMMs where the GPUs support them; 0: never */
     int fp8_enabled;          /**< HAVE_FP8, --fp8, kind 8, 9 or 10, and every GPU supports FP8 GEMM (CC >= 8.9) */
     int fp8_scaling;          /**< FP8 GEMMs: scale each operand tile by a power of two from its amax */
-    int operand_cache;        /**< GPU GEMM operand tiles kept converted per GPU; -1 auto (default), 0 off, > 0 tiles per cache */
+    int operand_cache;        /**< GEMM operand tiles kept converted, per GPU and on the host (kind 10 runtime CPU GEMMs); -1 auto (default), 0 off, > 0 tiles per cache */
     int operand_cache_epoch;  /**< Bumped per factorization: cached operands of an earlier one are stale */
+    struct hicma_host_operand_cache_s *host_operand_cache; /**< FP32 copies of the panel tiles for the kind 10 runtime CPU GEMMs (hicma_host_operand_cache_begin); NULL when off */
     int flush_subnormals;     /**< --flush_subnormals: CPU threads flush subnormals (FTZ/DAZ) while HiCMA-X runs; 1 (default) or 0 */
     int fp_env_changed;       /**< hicma_parsec_setup_parsec changed the main thread's floating-point control register */
     unsigned long fp_env_saved; /**< That register before the change, restored by hicma_parsec_cleanup_parsec */
