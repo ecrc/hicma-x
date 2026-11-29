@@ -332,6 +332,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
+        {"mx_format", "Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: none (default, FP8 E4M3 scaled per tile), mxfp8 (OCP MX: blocks of 32 with a power-of-two scale) or nvfp4 (E2M1 in blocks of 16 with an FP8 scale, and a scale per tile). Both need compute capability 10.0 on every GPU", 2, &params->mx_format_name},
         {"arena_pinned_memory", "Use pinned host memory for taskpool arenas when GPUs are enabled", 3, &params->arena_pinned_memory},
         {"adaptive_maxrank", "In -D 6, adaptively set the maxrank used in Cholesky based on the generation", 0, &params->adaptive_maxrank},
         {"kind_of_cholesky", "Cholesky type", 0, &params->kind_of_cholesky},
@@ -662,6 +663,11 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->adaptive_decision = 0;          // Disable adaptive tile format decision (0=disabled, >0=enabled)
     params->adaptive_decision_runtime = 0;  // Disable adaptive tile format decision during runtime (0=disabled, >0=enabled)
     params->fp8_scaling = 1;                // Scale FP8 GEMM operands per tile (0=unscaled)
+    params->mx_format_name = NULL;          // --mx_format (NULL = none)
+    params->mx_format = HICMA_MX_NONE;      // Format of the FP8 tier: FP8 E4M3 scaled per tile
+    params->lp_eps = EPS_FP8;               // Unit roundoff of the FP8 tier in the decisions
+    params->mx_native = 0;                  // Set in setup_parsec(): block-scaled GEMMs
+    params->fp8_send = 0;                   // Set in setup_parsec(): FP8-tier tiles sent as per-tile-scaled FP8
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
     params->arena_pinned_memory = 0;         // Use the default arena allocator unless explicitly enabled
@@ -1141,7 +1147,47 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     int fp8_kind = DENSE_MP_GPU_FP8 == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky;
-    params->fp8_enabled = fp8_gpus_ok && params->fp8 && fp8_kind;
+    /* --mx_format: the format of the FP8 tier and the unit roundoff its
+     * decisions use */
+    if( NULL != params->mx_format_name ) {
+        params->mx_format = hicma_mx_format_from_name(params->mx_format_name);
+        if( params->mx_format < 0 ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, "--mx_format %s is not none, mxfp8 or nvfp4\n", params->mx_format_name);
+            }
+            exit(1);
+        }
+    }
+    params->lp_eps = (HICMA_MX_NONE != params->mx_format) ? hicma_mx_formats[params->mx_format].u : EPS_FP8;
+
+    /* The block-scaled GEMMs need compute capability 10.0 on every GPU of
+     * every rank (hicma_mx_gemm_supported) */
+    int mx_gpus_ok = 0;
+#if HAVE_FP8
+    if( HICMA_MX_NONE != params->mx_format ) {
+        mx_gpus_ok = (params->gpus > 0);
+        for( int d = 0; d < params->gpus; d++ ) {
+            struct cudaDeviceProp prop;
+            if( cudaSuccess != cudaGetDeviceProperties(&prop, d)
+                    || !hicma_mx_gemm_supported(params->mx_format, prop.major, prop.minor) ) {
+                mx_gpus_ok = 0;
+            }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, &mx_gpus_ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    }
+#endif
+    if( HICMA_MX_NONE != params->mx_format && fp8_kind && params->fp8 && !mx_gpus_ok ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, "--mx_format %s needs compute capability 10.0 on every GPU and a build with CUDA 12.9 or newer\n",
+                    hicma_mx_formats[params->mx_format].name);
+        }
+        exit(1);
+    }
+    params->fp8_enabled = ((HICMA_MX_NONE != params->mx_format) ? mx_gpus_ok : fp8_gpus_ok) && params->fp8 && fp8_kind;
+    params->mx_native = params->fp8_enabled && HICMA_MX_NONE != params->mx_format;
+    /* --mx_format has no send format: its operands are encoded in each GEMM
+     * and the tiles travel in FP16, FP32 or FP64 */
+    params->fp8_send = params->fp8_enabled && !params->mx_native;
     /* The FP8 GEMMs have no stochastic rounding: refuse here rather than in
      * the middle of the factorization (every rank has the same values) */
     if( params->fp8_enabled && params->enable_stochastic_rounding ) {
@@ -1549,6 +1595,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
                params->auto_band, params->sparse, params->kind_of_cholesky, params->tensor_gemm,
                params->datatype_convert, params->left_looking, params->enable_stochastic_rounding);
         printf("fp8= %d fp8_enabled= %d fp8_scaling= %d\n", params->fp8, params->fp8_enabled, params->fp8_scaling);
+        printf("mx_format= %s mx_native= %d lp_eps= %g\n", hicma_mx_formats[params->mx_format].name, params->mx_native, params->lp_eps);
         if( 6 == params->kind_of_problem) printf("mesh_file=%s, rbf_kernel=%d, numobj=%d, order=%d, radius=%f, density=%f\n", params->mesh_file, params->rbf_kernel, params->numobj, params->order, params->radius, params->density);
         printf("time_slots=%d sigma=%lf beta=%lf nu=%lf beta_time=%lf nu_time=%lf nonsep_param=%lf noise= %lf\n", params->time_slots, params->sigma, params->beta, params->nu, params->beta_time, params->nu_time, params->nonsep_param, params->noise);
         printf("numobj/L= %d gpu_rows= %d gpu_cols= %d accumulation_fp32= %d\n\n", params->numobj, params->gpu_rows, params->gpu_cols, params->accumulation_fp32);

@@ -196,6 +196,17 @@ parsec_taskpool_t* hicma_parsec_potrf_L_warmup_New(parsec_context_t *parsec,
     /* Set GPU device information in the taskpool */
     taskpool->_g_nb_cuda_devices = nb;
     taskpool->_g_cuda_device_index = dev_index;
+
+    /* The warmup tasks are the first GPU tasks of a run: their hooks, on
+     * every worker thread at once, are the first to create a
+     * parsec_gpu_dsl_task_t. PaRSEC initializes a class on first use and
+     * tests cls_initialized without a memory barrier, so on a weakly ordered
+     * CPU (aarch64) a thread can see the class as initialized before its
+     * constructor array and call through NULL: an intermittent segmentation
+     * fault in hook_of_potrf_L_warmup_warmup_task_CUDA on Grace. Initialize
+     * the class here, on one thread, before the workers start. */
+    parsec_gpu_dsl_task_t *first_gpu_task = PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
+    PARSEC_OBJ_RELEASE(first_gpu_task);
 #endif
 
     parsec_add2arena(&taskpool->arenas_datatypes[PARSEC_potrf_L_warmup_DEFAULT_ADT_IDX],

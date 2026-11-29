@@ -3857,6 +3857,29 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         uint16_t A_send = params_tlr->decisions_send[k*descA->lmt+m];
         uint16_t B_send = params_tlr->decisions_send[k*descA->lmt+n];
 
+        if( params_tlr->mx_native ) {
+            /* --mx_format: A and B are encoded here (codes and scales of the
+             * blocks along their columns) into the buffers of the stream, then
+             * C -= fl(A) * fl(B)^T accumulates in FP32. Tiles are never sent
+             * in FP8 (hicma_parsec_decisions_send_analysis). */
+            if( (DENSE_DP != A_send && DENSE_SP != A_send && DENSE_HP != A_send)
+                    || (DENSE_DP != B_send && DENSE_SP != B_send && DENSE_HP != B_send) ) {
+                fprintf(stderr, "Precision of A or B is not correct in the block-scaled GEMM: %d %d %d: %u %u!\n",
+                        m, n, k, (unsigned)A_send, (unsigned)B_send);
+                HICMA_GPU_TIME_RETURN;
+            }
+            const int A_size = (DENSE_DP == A_send) ? (int)sizeof(double) : (DENSE_SP == A_send) ? (int)sizeof(float) : 2;
+            const int B_size = (DENSE_DP == B_send) ? (int)sizeof(double) : (DENSE_SP == B_send) ? (int)sizeof(float) : 2;
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            if( 0 != hicma_mx_gemm( stream_found->mx_gemm, tempmm, descA->mb, descA->mb, -1.0f,
+                        A, A_size, descA->mb, B, B_size, descA->mb,
+                        1.0f, (float *)C, ldam, cuda_stream->cuda_stream ) ) {
+                fprintf(stderr, "Block-scaled GEMM failed: %d %d %d\n", m, n, k);
+                HICMA_GPU_TIME_RETURN;
+            }
+        } else {
+
         /* Operands are FP8 scaled per tile by a power of two (unless
          * --fp8_scaling 0), in the layout cuBLASLt takes (transposed, padded
          * to fp8_ld); matmulDesc_scaled multiplies the product by 1/s_A and
@@ -3928,6 +3951,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         if( use_padded_fp8 ) {
             sub_float_from_float_ld_GPU(tempmm, descA->mb, C_s, fp8_ld, C, ldam, cuda_stream->cuda_stream);
         }
+        } /* !mx_native */
 
         //printf("FP8_GEMM %d %d %d\n", m, n, k);
 
@@ -4312,6 +4336,30 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             HICMA_GPU_TIME_RETURN;
         }
 
+        if( params_tlr->mx_native ) {
+            /* --mx_format: block-scaled GEMM on A and B encoded into the
+             * buffers of the stream, FP32 accumulation */
+            const int A_size = (DENSE_DP == Aprecision) ? (int)sizeof(double) : (int)sizeof(float);
+            const int B_size = (DENSE_DP == Bprecision) ? (int)sizeof(double) : (int)sizeof(float);
+            /* An FP64 C takes the product through C_s; an FP32 C is updated in place */
+            const int C_is_dp = (DENSE_DP == params_tlr->decisions[idx_C]);
+            const float alpha_lp = C_is_dp ? 1.0f : -1.0f, beta_lp = C_is_dp ? 0.0f : 1.0f;
+            float *C_lp = C_is_dp ? (float *)C_s : (float *)C;
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            if( 0 != hicma_mx_gemm( stream_found->mx_gemm, tempmm, tempnn, descA->mb, alpha_lp,
+                        A, A_size, ldam, B, B_size, ldan,
+                        beta_lp, C_lp, ldam, cuda_stream->cuda_stream ) ) {
+                fprintf(stderr, "Block-scaled GEMM failed: %d %d %d\n", m, n, k);
+                HICMA_GPU_TIME_RETURN;
+            }
+            if( C_is_dp ) {
+                sub_float_from_double_GPU(tempmm, tempnn, C_s, C, cuda_stream->cuda_stream);
+            } else {
+                params_tlr->decisions[idx_C] = DENSE_SP;
+            }
+        } else {
+
         /* Convert A and B to FP8 (transposed, padded to fp8_ld), each scaled
          * by a power of two from its largest entry unless --fp8_scaling 0;
          * matmulDesc_scaled multiplies the product by the inverse scales. */
@@ -4363,6 +4411,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             }
             params_tlr->decisions[idx_C] = DENSE_SP;
         }
+        } /* !mx_native */
 #endif
 
     //} else if( DENSE_FP4 == new_decision ){

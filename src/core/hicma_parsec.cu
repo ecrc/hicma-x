@@ -9,6 +9,80 @@
 
 // Thread block size for optimal GPU performance
 #define CHUNKSIZE 32
+/* Casts between FP64, FP32 and FP16: a thread takes CAST_ROWS consecutive rows
+ * of CAST_COLS columns, CAST_THREADS threads per block */
+#define CAST_ROWS 4
+#define CAST_COLS 8
+#define CAST_THREADS 128
+
+/* One entry, and CAST_ROWS consecutive entries with 16-byte loads */
+__device__ __forceinline__ void hicma_cast1( const float *s, __half *d )  { *d = __float2half_rn(*s); }
+__device__ __forceinline__ void hicma_cast1( const double *s, __half *d ) { *d = __double2half(*s); }
+__device__ __forceinline__ void hicma_cast1( const double *s, float *d )  { *d = __double2float_rn(*s); }
+__device__ __forceinline__ void hicma_cast1( const float *s, double *d )  { *d = (double)*s; }
+__device__ __forceinline__ void hicma_cast4( const float *s, __half *d ) {
+        const float4 v = *(const float4 *)s;
+        ((__half2 *)d)[0] = __floats2half2_rn(v.x, v.y);
+        ((__half2 *)d)[1] = __floats2half2_rn(v.z, v.w);
+}
+__device__ __forceinline__ void hicma_cast4( const double *s, __half *d ) {
+        const double2 a = ((const double2 *)s)[0], b = ((const double2 *)s)[1];
+        ((__half2 *)d)[0] = __halves2half2(__double2half(a.x), __double2half(a.y));
+        ((__half2 *)d)[1] = __halves2half2(__double2half(b.x), __double2half(b.y));
+}
+__device__ __forceinline__ void hicma_cast4( const double *s, float *d ) {
+        const double2 a = ((const double2 *)s)[0], b = ((const double2 *)s)[1];
+        *(float4 *)d = make_float4(__double2float_rn(a.x), __double2float_rn(a.y),
+                                   __double2float_rn(b.x), __double2float_rn(b.y));
+}
+__device__ __forceinline__ void hicma_cast4( const float *s, double *d ) {
+        const float4 v = *(const float4 *)s;
+        ((double2 *)d)[0] = make_double2((double)v.x, (double)v.y);
+        ((double2 *)d)[1] = make_double2((double)v.z, (double)v.w);
+}
+
+/* A warp reads and writes 128 consecutive rows of one column at a time, 16
+ * bytes per thread. One thread per entry (4 million threads for a tile of
+ * 2048 x 2048) took the whole GPU for the cast, so the kernels of the other
+ * streams waited behind it; this shape is 2 to 3 times cheaper when several
+ * streams run, and writes the same values. vec = 0: the tiles are not aligned
+ * for the 16-byte accesses, entries are read one by one. */
+template <typename S, typename D>
+__global__ void hicma_cast_GPU_kernel( int nrows, int ncols,
+                const S *src, int lds, D *dst, int ldd, int vec ) {
+        const int row = (blockIdx.x * blockDim.x + threadIdx.x) * CAST_ROWS;
+        const int col0 = blockIdx.y * CAST_COLS;
+        const int col1 = min(col0 + CAST_COLS, ncols);
+
+        if( row >= nrows ) {
+            return;
+        }
+
+        if( vec && row + CAST_ROWS <= nrows ) {
+            for( int j = col0; j < col1; j++ ) {
+                hicma_cast4( src + (size_t)j*lds + row, dst + (size_t)j*ldd + row );
+            }
+        } else {
+            const int row1 = min(row + CAST_ROWS, nrows);
+            for( int j = col0; j < col1; j++ ) {
+                for( int i = row; i < row1; i++ ) {
+                    hicma_cast1( src + (size_t)j*lds + i, dst + (size_t)j*ldd + i );
+                }
+            }
+        }
+}
+
+template <typename S, typename D>
+static void hicma_cast_GPU( int nrows, int ncols,
+                const S *src, int lds, D *dst, int ldd, cudaStream_t stream ) {
+        const int vec = 0 == (size_t)src % 16 && 0 == (size_t)dst % 16
+                     && 0 == lds % CAST_ROWS && 0 == ldd % CAST_ROWS;
+        const int rows_per_block = CAST_ROWS * CAST_THREADS;
+        dim3 dimGrid((nrows+rows_per_block-1)/rows_per_block, (ncols+CAST_COLS-1)/CAST_COLS);
+        if( nrows > 0 && ncols > 0 ) {
+            hicma_cast_GPU_kernel<S, D><<<dimGrid, CAST_THREADS, 0, stream>>>(nrows, ncols, src, lds, dst, ldd, vec);
+        }
+}
 
 /****************************************************************************************************/
 /**
@@ -563,8 +637,16 @@ __global__ void hicma_tile_amax_GPU_kernel( int nrows, int ncols,
         __shared__ float warp_max[32];
         const long n = (long)nrows * ncols;
         float m = 0.0f;
-        for( long e = (long)blockIdx.x * blockDim.x + threadIdx.x; e < n; e += (long)gridDim.x * blockDim.x ) {
-                m = fmaxf(m, hicma_fp8_abs(S[(e / nrows) * lds + (e % nrows)]));
+        const long first = (long)blockIdx.x * blockDim.x + threadIdx.x, step = (long)gridDim.x * blockDim.x;
+        if( lds == nrows ) {
+                /* Contiguous tile: entry e is S[e] */
+                for( long e = first; e < n; e += step ) {
+                        m = fmaxf(m, hicma_fp8_abs(S[e]));
+                }
+        } else {
+                for( long e = first; e < n; e += step ) {
+                        m = fmaxf(m, hicma_fp8_abs(S[(e / nrows) * lds + (e % nrows)]));
+                }
         }
         for( int o = 16; o > 0; o >>= 1 ) {
                 m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, o));
@@ -622,6 +704,42 @@ __global__ void hicma_fp8_scaled_convert_GPU_kernel( int nrows, int ncols,
         dst[idx*ldt+idy] = v;
 }
 
+/* The same codes, stored 8 at a time. One thread per row and chunk of 32
+ * columns: a warp reads 32 consecutive rows of one column at a time, and each
+ * thread stores the codes of its row as words of 64 bits. In the transposed
+ * layout the threads of a warp write to different rows, so every store is a
+ * memory transaction of its own: one per 8 codes here, one per code in the
+ * kernel above. Needs dst, ldt and padded_cols to be multiples of 8. */
+template <typename T>
+__global__ void hicma_fp8_scaled_convert_words_GPU_kernel( int nrows, int ncols,
+                int padded_rows, int padded_cols,
+                const T *S, int lds,
+                uint8_t *dst, int ldt, const float *scale ) {
+        const int nchunk = (padded_cols + 31) / 32;
+        const size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+        if( tid >= (size_t)padded_rows * nchunk ) {
+                return;
+        }
+        const int row = (int)(tid % padded_rows);
+        const int col0 = (int)(tid / padded_rows) * 32;
+        const float s = scale[1];
+        unsigned long long *p = (unsigned long long *)(dst + (size_t)row * ldt + col0);
+        unsigned long long acc = 0ull;
+        for( int j = 0; j < 32 && col0 + j < padded_cols; j++ ) {
+                unsigned long long v = 0ull;
+                if( row < nrows && col0 + j < ncols ) {
+                        v = (uint8_t)__nv_cvt_float_to_fp8(
+                                hicma_fp8_scaled(S[(size_t)(col0 + j) * lds + row], s), __NV_SATFINITE, __NV_E4M3 );
+                }
+                /* Little endian: byte k of a word is column col0 + 8 * word + k */
+                acc |= v << (8 * (j & 7));
+                if( 7 == (j & 7) ) {
+                        *p++ = acc;
+                        acc = 0ull;
+                }
+        }
+}
+
 template <typename T>
 static void hicma_fp8_scaled_convert_launch( int nrows, int ncols,
                 const T *S, int lds, uint8_t *dst, int ldt,
@@ -640,6 +758,13 @@ static void hicma_fp8_scaled_convert_launch( int nrows, int ncols,
         }
         hicma_fp8_scale_GPU_kernel<<<1, 1, 0, stream>>>(scale);
 
+        if( 0 == ldt % 8 && 0 == padded_cols % 8 && 0 == (size_t)dst % 8 && padded_rows > 0 && padded_cols > 0 ) {
+                const int threads = 256;
+                const size_t n = (size_t)padded_rows * ((padded_cols + 31) / 32);
+                hicma_fp8_scaled_convert_words_GPU_kernel<T><<<(unsigned)((n + threads - 1) / threads), threads, 0, stream>>>(
+                        nrows, ncols, padded_rows, padded_cols, S, lds, dst, ldt, scale);
+                return;
+        }
         dim3 dimBlock(CHUNKSIZE, CHUNKSIZE);
         dim3 dimGrid((padded_rows+CHUNKSIZE-1)/CHUNKSIZE, (padded_cols+CHUNKSIZE-1)/CHUNKSIZE);
         hicma_fp8_scaled_convert_GPU_kernel<T><<<dimGrid, dimBlock, 0, stream>>>(
@@ -949,36 +1074,6 @@ void memcpy_bf_GPU( int nrows, int ncols, void *_src, void *_dest, cudaStream_t 
 /****************************************************************************************************/
 /****************************************************************************************************/
 
-/**
- * @brief CUDA kernel for converting single precision to double precision
- * 
- * Converts single precision (float) matrix elements to double precision format.
- * Each thread processes one matrix element, converting from float to double.
- * This operation increases precision but doubles memory usage.
- * 
- * @param nrows Number of rows in the matrix
- * @param ncols Number of columns in the matrix
- * @param F Input matrix (single precision)
- * @param ldf Leading dimension of input matrix F
- * @param D Output matrix (double precision)
- * @param ldh Leading dimension of output matrix D
- */
-__global__ void float2double_GPU_kernel( int nrows, int ncols,
-                const float *F, int ldf,
-                double *D, int ldh ) {
-        const int tx = threadIdx.x;
-        const int ty = threadIdx.y;
-        const int idx = blockIdx.x * blockDim.x + tx;
-        const int idy = blockIdx.y * blockDim.y + ty;
-
-        // Bounds checking
-        if( idx >= nrows || idy >= ncols ) { 
-            return; 
-        }
-
-        // Convert float to double with explicit casting
-        D[idy*ldh+idx] = (double)F[idy*ldf+idx];
-}
 
 /**
  * @brief GPU wrapper function for float to double conversion
@@ -999,50 +1094,11 @@ void float2double_GPU( int nrows, int ncols,
                 const float *F, int ldf,
                 double *D, int ldh,
                 cudaStream_t stream ) {
-        // Calculate grid dimensions based on matrix size and chunk size
-        int nBlockx = (nrows+CHUNKSIZE-1)/CHUNKSIZE;
-        int nBlocky = (ncols+CHUNKSIZE-1)/CHUNKSIZE;
-        
-        // Define thread block and grid dimensions
-        dim3 dimBlock(CHUNKSIZE, CHUNKSIZE);
-        dim3 dimGrid(nBlockx, nBlocky);
-        
-        // Launch kernel with calculated dimensions
-        float2double_GPU_kernel<<<dimGrid, dimBlock, 0, stream>>>(nrows, ncols, F, ldf, D, ldh);
+        hicma_cast_GPU( nrows, ncols, F, ldf, D, ldh, stream );
 }
 
 /****************************************************************************************************/
 
-/**
- * @brief CUDA kernel for converting double precision to single precision
- * 
- * Converts double precision matrix elements to single precision (float) format.
- * Each thread processes one matrix element, converting from double to float.
- * Uses round-to-nearest rounding mode for optimal precision.
- * 
- * @param nrows Number of rows in the matrix
- * @param ncols Number of columns in the matrix
- * @param D Input matrix (double precision)
- * @param ldh Leading dimension of input matrix D
- * @param F Output matrix (single precision)
- * @param ldf Leading dimension of output matrix F
- */
-__global__ void double2float_GPU_kernel( int nrows, int ncols,
-                const double *D, int ldh,
-                float *F, int ldf ) {
-        const int tx = threadIdx.x;
-        const int ty = threadIdx.y;
-        const int idx = blockIdx.x * blockDim.x + tx;
-        const int idy = blockIdx.y * blockDim.y + ty;
-
-        // Bounds checking
-        if( idx >= nrows || idy >= ncols ) { 
-            return; 
-        }
-
-        // Convert double to float with round-to-nearest rounding
-        F[idy*ldf+idx] = __double2float_rn( D[idy*ldh+idx] );
-}
 
 /**
  * @brief GPU wrapper function for double to float conversion
@@ -1063,16 +1119,7 @@ void double2float_GPU( int nrows, int ncols,
                 const double *D, int ldh,
                 float *F, int ldf,
                 cudaStream_t stream ) {
-        // Calculate grid dimensions based on matrix size and chunk size
-        int nBlockx = (nrows+CHUNKSIZE-1)/CHUNKSIZE;
-        int nBlocky = (ncols+CHUNKSIZE-1)/CHUNKSIZE;
-        
-        // Define thread block and grid dimensions
-        dim3 dimBlock(CHUNKSIZE, CHUNKSIZE);
-        dim3 dimGrid(nBlockx, nBlocky);
-        
-        // Launch kernel with calculated dimensions
-        double2float_GPU_kernel<<<dimGrid, dimBlock, 0, stream>>>(nrows, ncols, D, ldh, F, ldf);
+        hicma_cast_GPU( nrows, ncols, D, ldh, F, ldf, stream );
 }
 
 /****************************************************************************************************/
@@ -1144,36 +1191,6 @@ void half2float_GPU( int nrows, int ncols,
 
 /****************************************************************************************************/
 
-/**
- * @brief CUDA kernel for converting single precision to half precision
- * 
- * Converts single precision (float) matrix elements to half precision (__half) format.
- * Each thread processes one matrix element, converting from float to half.
- * Uses round-to-nearest rounding mode for optimal precision.
- * 
- * @param nrows Number of rows in the matrix
- * @param ncols Number of columns in the matrix
- * @param F Input matrix (single precision)
- * @param ldf Leading dimension of input matrix F
- * @param H Output matrix (half precision)
- * @param ldh Leading dimension of output matrix H
- */
-__global__ void float2half_GPU_kernel( int nrows, int ncols,
-                const float *F, int ldf,
-                __half *H, int ldh ) {
-        const int tx = threadIdx.x;
-        const int ty = threadIdx.y;
-        const int idx = blockIdx.x * blockDim.x + tx;
-        const int idy = blockIdx.y * blockDim.y + ty;
-
-        // Bounds checking
-        if( idx >= nrows || idy >= ncols ) { 
-            return; 
-        }
-
-        // Convert float to half with round-to-nearest rounding
-        H[idy*ldh+idx] = __float2half_rn( F[idy*ldf+idx] );
-}
 
 /**
  * @brief GPU wrapper function for float to half conversion
@@ -1194,19 +1211,7 @@ void float2half_GPU( int nrows, int ncols,
                 const float *F, int ldf,
                 void *_H, int ldh,
                 cudaStream_t stream ) {
-        // Calculate grid dimensions based on matrix size and chunk size
-        int nBlockx = (nrows+CHUNKSIZE-1)/CHUNKSIZE;
-        int nBlocky = (ncols+CHUNKSIZE-1)/CHUNKSIZE;
-        
-        // Define thread block and grid dimensions
-        dim3 dimBlock(CHUNKSIZE, CHUNKSIZE);
-        dim3 dimGrid(nBlockx, nBlocky);
-        
-        // Cast void pointer to half precision
-        __half *H = (__half *)_H;
-        
-        // Launch kernel with calculated dimensions
-        float2half_GPU_kernel<<<dimGrid, dimBlock, 0, stream>>>(nrows, ncols, F, ldf, H, ldh);
+        hicma_cast_GPU( nrows, ncols, F, ldf, (__half *)_H, ldh, stream );
 }
 
 /**
@@ -1293,36 +1298,6 @@ void half2double_GPU( int nrows, int ncols,
 
 /****************************************************************************************************/
 
-/**
- * @brief CUDA kernel for converting double precision to half precision
- * 
- * Converts double precision matrix elements to half precision (__half) format.
- * Each thread processes one matrix element, converting from double to half.
- * This operation reduces memory usage but may lose precision.
- * 
- * @param nrows Number of rows in the matrix
- * @param ncols Number of columns in the matrix
- * @param F Input matrix (double precision)
- * @param ldf Leading dimension of input matrix F
- * @param H Output matrix (half precision)
- * @param ldh Leading dimension of output matrix H
- */
-__global__ void double2half_GPU_kernel( int nrows, int ncols,
-                const double *F, int ldf,
-                __half *H, int ldh ) {
-        const int tx = threadIdx.x;
-        const int ty = threadIdx.y;
-        const int idx = blockIdx.x * blockDim.x + tx;
-        const int idy = blockIdx.y * blockDim.y + ty;
-
-        // Bounds checking
-        if( idx >= nrows || idy >= ncols ) { 
-            return; 
-        }
-
-        // Convert double to half format
-        H[idy*ldh+idx] = __double2half( F[idy*ldf+idx] );
-}
 
 /**
  * @brief GPU wrapper function for double to half conversion
@@ -1343,19 +1318,7 @@ void double2half_GPU( int nrows, int ncols,
                 const double *F, int ldf,
                 void *_H, int ldh,
                 cudaStream_t stream ) {
-        // Calculate grid dimensions based on matrix size and chunk size
-        int nBlockx = (nrows+CHUNKSIZE-1)/CHUNKSIZE;
-        int nBlocky = (ncols+CHUNKSIZE-1)/CHUNKSIZE;
-        
-        // Define thread block and grid dimensions
-        dim3 dimBlock(CHUNKSIZE, CHUNKSIZE);
-        dim3 dimGrid(nBlockx, nBlocky);
-        
-        // Cast void pointer to half precision
-        __half *H = (__half *)_H;
-        
-        // Launch kernel with calculated dimensions
-        double2half_GPU_kernel<<<dimGrid, dimBlock, 0, stream>>>(nrows, ncols, F, ldf, H, ldh);
+        hicma_cast_GPU( nrows, ncols, F, ldf, (__half *)_H, ldh, stream );
 }
 
 

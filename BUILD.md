@@ -226,6 +226,14 @@ cmake ../ \
   -DROCM_PATH="$ROCM_PATH"
 
 ``` 
+##### GB200 (Grace + Blackwell)
+`scripts/install_gb200.sh` builds a sequential OpenBLAS if the node has none, then configures with
+```bash
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DHICMA_PARSEC_HAVE_CUDA=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=100a
+```
+The script also passes the flags gcc 14 needs for HCORE and STARS-H. `tests/testing_mx_native` checks the block-scaled GEMMs of `--mx_format` (MXFP8, NVFP4; cuBLASLt, compute capability 10.0).
+
 ##### Jetstream2 
 This is the cmake command using gcc and openmpi.
 ```bash

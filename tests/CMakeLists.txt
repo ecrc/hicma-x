@@ -16,6 +16,22 @@ if( HICMA_PARSEC_HAVE_CUDA )
     add_executable(testing_gemm_gpu testing_gemm_gpu.cu)
     target_link_libraries(testing_gemm_gpu ${LD_LIB_CUDA_TARGETS})
    
+    # MXFP8 and NVFP4: rounding by value against the same arithmetic on the host (any CUDA GPU)
+    add_executable(testing_mx_quant testing_mx_quant.cu ${CMAKE_SOURCE_DIR}/src/core/hicma_parsec_mx.cu)
+    target_include_directories(testing_mx_quant PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_quant ${LD_LIB_CUDA_TARGETS})
+
+    # The cast of a tile to FP8 E4M3 against the CUDA toolkit conversion on the host (any CUDA GPU)
+    add_executable(testing_fp8_cast testing_fp8_cast.cu ${CMAKE_SOURCE_DIR}/src/core/hicma_parsec.cu)
+    target_link_libraries(testing_fp8_cast ${LD_LIB_CUDA_TARGETS})
+
+    # Block-scaled GEMMs against the FP32 GEMM on operands rounded by value (compute capability 10.0)
+    add_executable(testing_mx_native testing_mx_native.cu
+        ${CMAKE_SOURCE_DIR}/src/core/hicma_parsec_mx.cu
+        ${CMAKE_SOURCE_DIR}/src/core/hicma_parsec_mx_gemm.cu)
+    target_include_directories(testing_mx_native PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_native ${LD_LIB_CUDA_TARGETS})
+
     # Executable testing_gpu_bandwidth
     add_executable(testing_gpu_bandwidth testing_gpu_bandwidth.cpp)
     target_link_libraries(testing_gpu_bandwidth ${LD_LIB_CUDA_TARGETS})

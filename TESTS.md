@@ -53,6 +53,23 @@ It needs to compile with "GENOMICS" enabled.
 
 Note: the input data is needed, which can be downloaded at: https://drive.google.com/drive/u/0/folders/1RnnVJPcoeokI8J0Q5pcytIWqU2muU10t
 
+### Block-scaled formats in the low-precision GEMM tier
+
+Kinds 8 (precisions decided before the factorization) and 10 (decided per GEMM at run time, `--adaptive_decision_runtime 1`) run their lowest GEMM tier in FP8 E4M3 scaled per tile, or in a block-scaled format with `--mx_format`:
+
+```bash
+# Run-time decisions (kind 10); for kind 8: --adaptive_decision_runtime 0 --kind_of_cholesky 8
+./tests/testing_potrf_tlr --N 40960 --NB 2048 --band_dense_dp 1000 --adaptive_decision 1 --adaptive_decision_runtime 1 \
+    --fixedacc 1.0e-8 --kind_of_problem 2 --gpus 1 --adaptive_memory 1 --check --mx_format mxfp8
+```
+
+- `--mx_format mxfp8`: OCP MXFP8, FP8 E4M3 elements in blocks of 32 with a power-of-two scale per block, the smallest for which no entry of the block saturates.
+- `--mx_format nvfp4`: NVFP4, E2M1 elements in blocks of 16 with an FP8 scale per block and a power-of-two scale per tile.
+- Both run through cuBLASLt and need compute capability 10.0 (Blackwell) on every GPU; the run stops at start-up otherwise.
+- `--fp8 0`: no low tier.
+
+The run prints `mx_format= ... mx_native= ... lp_eps= ...` at startup and `DENSE_FP8 GEMMs: format= ...` after the factorization. Tests without PaRSEC: `tests/testing_mx_quant` (any CUDA GPU) checks the rounding to MXFP8 against a reference on the host; `tests/testing_mx_native` checks the encoders (any CUDA GPU) and the block-scaled GEMMs against FP32 GEMMs on operands rounded by value (compute capability 10.0), and times them with `--time`; `tests/testing_fp8_cast` (any CUDA GPU) checks the cast of a tile to FP8 E4M3 bit for bit against the CUDA toolkit conversion on the host, and times it with `--time`.
+
 ## Program Parameters
 
 The following options are available (use `--help` to see the complete list):

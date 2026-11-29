@@ -367,7 +367,9 @@ void hicma_parsec_decisions_send_analysis( hicma_parsec_params_t *params ) {
                 /* Set to HP by default */
                 params->decisions_send[n*NT+m] = DENSE_HP;
 #if HAVE_FP8
-                if( params->fp8_enabled ) {
+                /* With --mx_format the FP8 tier has no send format: its
+                 * operands are encoded in the GEMM */
+                if( params->fp8_send ) {
                     params->decisions_send[n*NT+m] = DENSE_FP8;
                 }
 #endif
@@ -767,7 +769,7 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
     bool decision_hp_gpu = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_HP_GPU;
     bool decision_hp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_HP;
     bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_SP;
-    bool decision_fp8 = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_FP8;
+    bool decision_fp8 = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / params_tlr->lp_eps;
 
     /* No FP16 or FP8 without a GPU (unless the CPU has FP16): same rule as
      * decision_make_comp */

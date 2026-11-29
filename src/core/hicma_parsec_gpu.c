@@ -352,6 +352,9 @@ void workspace_memory_free( parsec_potrf_workspace_t *ws)
                 cublasLtMatmulDescDestroy(ws->gpu_workspace[i].stream_workspace[j].matmulDesc_scaled);
                 cudaFree(ws->gpu_workspace[i].stream_workspace[j].fp8_scale);
             }
+            /* Block-scaled GEMMs of --mx_format */
+            hicma_mx_gemm_destroy(ws->gpu_workspace[i].stream_workspace[j].mx_gemm);
+            ws->gpu_workspace[i].stream_workspace[j].mx_gemm = NULL;
 #endif
             /*******************************/
 
@@ -647,7 +650,14 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
             /* FP8: only when FP8 GEMMs will run (fp8_enabled); otherwise the
              * handles stay NULL and the 32 MB cuBLASLt workspace per stream is
              * not allocated */
-            if( params->fp8_enabled ) {
+            if( params->mx_native ) {
+                /* --mx_format: the codes and scales of the two operands of a
+                 * GEMM and the cuBLASLt handles, for tiles of mb x mb. No
+                 * per-tile-scaled FP8 GEMM runs. */
+                HICMA_GPU_HANDLE_CHECK(0 == hicma_mx_gemm_create(
+                            &data->ws_gpu->gpu_workspace[i].stream_workspace[j].mx_gemm,
+                            params->mx_format, mb, mb), "block-scaled GEMM setup");
+            } else if( params->fp8_enabled ) {
                 // lightHandle
                 cublasLtHandle_t lightHandle;
                 cublasLtCreate(&lightHandle);
