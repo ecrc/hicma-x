@@ -1185,6 +1185,16 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
     params->fp8_enabled = ((HICMA_MX_NONE != params->mx_format) ? mx_gpus_ok : fp8_gpus_ok) && params->fp8 && fp8_kind;
     params->mx_native = params->fp8_enabled && HICMA_MX_NONE != params->mx_format;
+    /* cuBLASLt has a block-scaled GEMM only for a C whose rows are a multiple
+     * of 4. The last row of tiles has N % NB rows: refuse here rather than in
+     * the middle of the factorization */
+    if( params->mx_native && (0 != params->NB % 4 || 0 != (params->N % params->NB) % 4) ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, "--mx_format %s needs tiles whose rows are a multiple of 4: --NB %d, and N %% NB = %d in the last row of tiles\n",
+                    hicma_mx_formats[params->mx_format].name, params->NB, params->N % params->NB);
+        }
+        exit(1);
+    }
     /* --mx_format has no send format: its operands are encoded in each GEMM
      * and the tiles travel in FP16, FP32 or FP64 */
     params->fp8_send = params->fp8_enabled && !params->mx_native;

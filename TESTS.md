@@ -65,7 +65,7 @@ Kinds 8 (precisions decided before the factorization) and 10 (decided per GEMM a
 
 - `--mx_format mxfp8`: OCP MXFP8, FP8 E4M3 elements in blocks of 32 with a power-of-two scale per block, the smallest for which no entry of the block saturates.
 - `--mx_format nvfp4`: NVFP4, E2M1 elements in blocks of 16 with an FP8 scale per block and a power-of-two scale per tile.
-- Both run through cuBLASLt and need compute capability 10.0 (Blackwell) on every GPU; the run stops at start-up otherwise.
+- Both run through cuBLASLt and need compute capability 10.0 (Blackwell) on every GPU, and tiles whose rows are a multiple of 4 (`--NB`, and `N % NB` in the last row of tiles); the run stops at start-up otherwise.
 - `--fp8 0`: no low tier.
 
 The run prints `mx_format= ... mx_native= ... lp_eps= ...` at startup and `DENSE_FP8 GEMMs: format= ...` after the factorization. Tests without PaRSEC: `tests/testing_mx_quant` (any CUDA GPU) checks the rounding to MXFP8 against a reference on the host; `tests/testing_mx_native` checks the encoders (any CUDA GPU) and the block-scaled GEMMs against FP32 GEMMs on operands rounded by value (compute capability 10.0), and times them with `--time`; `tests/testing_fp8_cast` (any CUDA GPU) checks the cast of a tile to FP8 E4M3 bit for bit against the CUDA toolkit conversion on the host, and times it with `--time`.
