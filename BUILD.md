@@ -234,6 +234,8 @@ cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DHICMA_PARSEC_HAVE_CUDA=ON \
 ```
 The script also passes the flags gcc 14 needs for HCORE and STARS-H. `tests/testing_mx_native` checks the block-scaled GEMMs of `--mx_format` (MXFP8, NVFP4; cuBLASLt, compute capability 10.0).
 
+In a Slurm batch job, an Open MPI without Slurm's PMI does not start a program on its own ("The application appears to have been direct launched using srun"): start the tests under `mpirun -np 1`.
+
 ##### Jetstream2 
 This is the cmake command using gcc and openmpi.
 ```bash

@@ -19,6 +19,10 @@ BUILD_DIR=${BUILD_DIR:-build}
 home=$PWD
 
 module load gcc 2>/dev/null || true
+# In a Slurm batch job, an Open MPI without Slurm's PMI does not start a
+# program that is not under mpirun: the configure of PaRSEC, which runs one,
+# stops with "hwloc and MPI are incompatible". The build needs nothing of the job.
+for v in $(compgen -e | grep -E '^(PMIX_|PMI_|OMPI_|SLURM_|SBATCH_)'); do unset $v; done
 export PATH=$CUDA_HOME/bin:$PATH
 nvcc --version | tail -2
 
