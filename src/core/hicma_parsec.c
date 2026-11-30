@@ -370,10 +370,7 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
 
     /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
     if(params->gpus > 0) {
-        parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-        if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-            A = (parsec_tiled_matrix_t *)&data->dcAd;
-        }
+        parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
         SYNC_TIME_START();
         hicma_parsec_potrf_L_warmup_dense( parsec, A, params );
         SYNC_TIME_PRINT(params->rank, ("Warmup\n"));
@@ -747,11 +744,7 @@ int hicma_parsec_matrix_post_analysis( parsec_context_t *parsec,
     }
 
     if(params->verbose > 9) {
-        parsec_tiled_matrix_t *decision_desc = (parsec_tiled_matrix_t *)&data->dcA;
-        if( params->band_size_dense >= params->NT &&
-                params->auto_band == 0 && !params->adaptive_memory ) {
-            decision_desc = (parsec_tiled_matrix_t *)&data->dcAd;
-        }
+        parsec_tiled_matrix_t *decision_desc = hicma_parsec_matrix_A(data, params);
         get_decisions(params->decisions, (size_t)params->MT * params->NT,
                 decision_desc);
         //print_decisions(params);
@@ -960,11 +953,7 @@ void hicma_parsec_kernel_matrix(parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params){
 
-    /* Select appropriate matrix storage based on band size and memory configuration */
-    parsec_tiled_matrix_t *AA = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-        AA = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *AA = hicma_parsec_matrix_A(data, params);
 
     /* Allocate distributed symmetric matrix storage */
     SYNC_TIME_START();
@@ -1083,10 +1072,7 @@ void hicma_parsec_kernel_matrix_file(parsec_context_t *parsec,
     
     char *gene_file = params->mesh_file; 
 
-    parsec_tiled_matrix_t *AA = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-        AA = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *AA = hicma_parsec_matrix_A(data, params);
 
     SYNC_TIME_START();
     parsec_dist_allocate_sym(parsec, (parsec_tiled_matrix_t *)AA, params);

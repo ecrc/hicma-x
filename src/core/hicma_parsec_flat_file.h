@@ -116,10 +116,6 @@ location* readLocsFile(char* locs_file, int n);
  */
 location* readLocsFile3d(char* locs_file, int n);
 
-/* ============================================================================
- * Data file reading functions
- * ============================================================================ */
-
 #ifdef __cplusplus
 }
 #endif

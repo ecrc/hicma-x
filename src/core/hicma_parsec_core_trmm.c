@@ -71,8 +71,8 @@ static void hicma_parsec_trmm_cpu_convert_into(const void *X, uint16_t from, uin
         hicma_parsec_trmm_bad_precision( "TRMM CPU", from, to );
     }
     const int sr = stochastic_rounding && DENSE_DP == from && DENSE_SP == to;
-    HICMA_OMC( omc_convert_2d(hicma_parsec_omc_dtype(from), X, ld, hicma_parsec_omc_dtype(to), Y, ld,
-                              rows, cols, HICMA_OMC_SR(sr, seed)) );
+    HICMA_OMNICAST( omnicast_convert_2d(hicma_parsec_omnicast_dtype(from), X, ld, hicma_parsec_omnicast_dtype(to), Y, ld,
+                                        rows, cols, HICMA_OMNICAST_SR(sr, seed)) );
 }
 
 /* Return X (rows x cols, leading dimension ld, precision from) in precision
@@ -267,9 +267,9 @@ static void *hicma_parsec_trmm_gpu_convert(void *X, uint16_t from, uint16_t to,
         hicma_parsec_trmm_bad_precision( "TRMM GPU", from, to );
         return NULL;
     }
-    const omc_dtype_t st = hicma_parsec_omc_dtype(from), dt = hicma_parsec_omc_dtype(to);
-    const int sr = stochastic_rounding && omc_dtype_size(dt) < omc_dtype_size(st);
-    HICMA_OMC( omc_gpu_convert_2d(st, X, ld, dt, buf, ld, rows, cols, HICMA_OMC_SR(sr, seed), stream) );
+    const omnicast_dtype_t st = hicma_parsec_omnicast_dtype(from), dt = hicma_parsec_omnicast_dtype(to);
+    const int sr = stochastic_rounding && omnicast_dtype_size(dt) < omnicast_dtype_size(st);
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(st, X, ld, dt, buf, ld, rows, cols, HICMA_OMNICAST_SR(sr, seed), stream) );
     return buf;
 }
 
@@ -277,8 +277,8 @@ static void *hicma_parsec_trmm_gpu_convert(void *X, uint16_t from, uint16_t to,
 static void hicma_parsec_trmm_gpu_copy(void *Y, void *X, uint16_t precision,
         int ld, int cols, cudaStream_t stream)
 {
-    const omc_dtype_t t = hicma_parsec_omc_dtype(precision);
-    HICMA_OMC( omc_gpu_convert(t, X, t, Y, (size_t)ld * cols, NULL, stream) );
+    const omnicast_dtype_t t = hicma_parsec_omnicast_dtype(precision);
+    HICMA_OMNICAST( omnicast_gpu_convert(t, X, t, Y, (size_t)ld * cols, NULL, stream) );
 }
 
 void hicma_parsec_trmm_core_copy_b_gpu(
@@ -379,7 +379,8 @@ void hicma_parsec_trmm_core_trmm_lln_gpu(
         void *L = hicma_parsec_trmm_gpu_convert( A, storageA, DENSE_SP, mb, mb, lda, sr, seedA,
                 stream_found->gpu_buffer_A, stream );
         if( L == A ) {
-            HICMA_OMC( omc_gpu_convert(OMC_FP32, A, OMC_FP32, stream_found->gpu_buffer_A, (size_t)lda * mb, NULL, stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert(OMNICAST_FP32, A, OMNICAST_FP32, stream_found->gpu_buffer_A,
+                    (size_t)lda * mb, NULL, stream) );
             L = stream_found->gpu_buffer_A;
         }
         hicma_parsec_tril_mask_float_GPU( mb, (float *)L, lda, dplasmaUnit == diag, stream );

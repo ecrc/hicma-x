@@ -12,11 +12,12 @@ extern "C" %{
  * @brief Sum of the entries of a tiled matrix whose tiles may be stored in
  *        different precisions: a checksum for debugging and for comparing runs.
  *
- * Replaces matrix_dsum.jdf and matrix_ssum.jdf (one precision each, and their
- * tile task never stored its partial sum). A tile is read in its storage
- * precision: FP64 for DENSE_DP and LOW_RANK_DP, FP32 for DENSE_SP, DENSE_HP,
- * DENSE_FP8 and LOW_RANK_SP (the host keeps half and FP8 tiles in FP32), or the
- * descriptor's element type without a decision map. A low-rank tile adds the
+ * Replaces matrix_dsum.jdf and matrix_ssum.jdf, which read every tile in one
+ * precision whatever its storage and added the per-tile sums in scheduling
+ * order. A tile is read in its storage precision: FP64 for DENSE_DP and
+ * LOW_RANK_DP, FP32 for DENSE_SP, DENSE_HP, DENSE_FP8 and LOW_RANK_SP (the
+ * host keeps half and FP8 tiles in FP32), or the descriptor's element type
+ * without a decision map. A low-rank tile adds the
  * entries of its U and V factors (rank from descAr), like the old sums. The
  * per-tile sums are reduced as an array and added in a fixed order, so the
  * result is the same on every process and for every process grid.

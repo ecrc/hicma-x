@@ -22,17 +22,17 @@
    FP8 operand of the cuBLASLt matmul.
    ============================================================================ */
 
-omc_dtype_t hicma_parsec_omc_dtype(uint16_t precision)
+omnicast_dtype_t hicma_parsec_omnicast_dtype(uint16_t precision)
 {
     switch( precision ) {
     case DENSE_DP:
-    case LOW_RANK_DP: return OMC_FP64;
+    case LOW_RANK_DP: return OMNICAST_FP64;
     case DENSE_SP:
-    case LOW_RANK_SP: return OMC_FP32;
-    case DENSE_HP:    return OMC_FP16;
-    case DENSE_FP8:   return OMC_FP8_E4M3;
+    case LOW_RANK_SP: return OMNICAST_FP32;
+    case DENSE_HP:    return OMNICAST_FP16;
+    case DENSE_FP8:   return OMNICAST_FP8_E4M3;
     }
-    fprintf(stderr, "hicma_parsec_omc_dtype: no element type for precision %u\n", (unsigned)precision);
+    fprintf(stderr, "hicma_parsec_omnicast_dtype: no element type for precision %u\n", (unsigned)precision);
     exit(1);
 }
 
@@ -44,19 +44,19 @@ omc_dtype_t hicma_parsec_omc_dtype(uint16_t precision)
  * (mb * nb elements, as before), integer ones use lda. */
 typedef struct {
     const char *name;
-    omc_dtype_t src, dst;
+    omnicast_dtype_t src, dst;
     int use_lda;
 } hicma_convert_type_t;
 
 static const hicma_convert_type_t hicma_convert_types[] = {
-    {"d2s",   OMC_FP64,  OMC_FP32,  0}, {"s2d",   OMC_FP32,  OMC_FP64,  0},
-    {"d2h",   OMC_FP64,  OMC_FP16,  0}, {"h2d",   OMC_FP16,  OMC_FP64,  0},
-    {"s2h",   OMC_FP32,  OMC_FP16,  0}, {"h2s",   OMC_FP16,  OMC_FP32,  0},
-    {"d2i8",  OMC_FP64,  OMC_INT8,  1}, {"d2i16", OMC_FP64,  OMC_INT16, 1}, {"d2i", OMC_FP64, OMC_INT32, 1},
-    {"s2i8",  OMC_FP32,  OMC_INT8,  1}, {"s2i16", OMC_FP32,  OMC_INT16, 1}, {"s2i", OMC_FP32, OMC_INT32, 1},
-    {"i82s",  OMC_INT8,  OMC_FP32,  1}, {"i82d",  OMC_INT8,  OMC_FP64,  1},
-    {"i162s", OMC_INT16, OMC_FP32,  1}, {"i162d", OMC_INT16, OMC_FP64,  1},
-    {"i2s",   OMC_INT32, OMC_FP32,  1}, {"i2d",   OMC_INT32, OMC_FP64,  1},
+    {"d2s",   OMNICAST_FP64,  OMNICAST_FP32,  0}, {"s2d",   OMNICAST_FP32,  OMNICAST_FP64,  0},
+    {"d2h",   OMNICAST_FP64,  OMNICAST_FP16,  0}, {"h2d",   OMNICAST_FP16,  OMNICAST_FP64,  0},
+    {"s2h",   OMNICAST_FP32,  OMNICAST_FP16,  0}, {"h2s",   OMNICAST_FP16,  OMNICAST_FP32,  0},
+    {"d2i8",  OMNICAST_FP64,  OMNICAST_INT8,  1}, {"d2i16", OMNICAST_FP64,  OMNICAST_INT16, 1}, {"d2i", OMNICAST_FP64, OMNICAST_INT32, 1},
+    {"s2i8",  OMNICAST_FP32,  OMNICAST_INT8,  1}, {"s2i16", OMNICAST_FP32,  OMNICAST_INT16, 1}, {"s2i", OMNICAST_FP32, OMNICAST_INT32, 1},
+    {"i82s",  OMNICAST_INT8,  OMNICAST_FP32,  1}, {"i82d",  OMNICAST_INT8,  OMNICAST_FP64,  1},
+    {"i162s", OMNICAST_INT16, OMNICAST_FP32,  1}, {"i162d", OMNICAST_INT16, OMNICAST_FP64,  1},
+    {"i2s",   OMNICAST_INT32, OMNICAST_FP32,  1}, {"i2d",   OMNICAST_INT32, OMNICAST_FP64,  1},
 };
 
 static const hicma_convert_type_t *hicma_find_convert_type(const char *type)
@@ -72,12 +72,12 @@ int convert_datatype_unary_CPU(void *A, int mb, int nb, int lda, char *type, siz
     const hicma_convert_type_t *c = hicma_find_convert_type(type);
     if( !c ) return -1;
     if( c->use_lda ) {
-        HICMA_OMC( omc_convert_inplace_2d(c->src, c->dst, A, lda, mb, nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_inplace_2d(c->src, c->dst, A, lda, mb, nb, NULL) );
     } else {
-        HICMA_OMC( omc_convert_inplace(c->src, c->dst, A, (size_t)mb * nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_inplace(c->src, c->dst, A, (size_t)mb * nb, NULL) );
     }
     /* as before, only "d2s" reports the new size */
-    if( OMC_FP64 == c->src && OMC_FP32 == c->dst ) *size = (size_t)mb * nb * sizeof(float);
+    if( OMNICAST_FP64 == c->src && OMNICAST_FP32 == c->dst ) *size = (size_t)mb * nb * sizeof(float);
     return 0;
 }
 
@@ -87,9 +87,9 @@ int convert_datatype_binary_CPU(void *target, void *source, int mb, int nb, int 
     const hicma_convert_type_t *c = hicma_find_convert_type(type);
     if( !c ) return -1;
     if( c->use_lda ) {
-        HICMA_OMC( omc_convert_2d(c->src, source, lda, c->dst, target, lda, mb, nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(c->src, source, lda, c->dst, target, lda, mb, nb, NULL) );
     } else {
-        HICMA_OMC( omc_convert(c->src, source, c->dst, target, (size_t)mb * nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert(c->src, source, c->dst, target, (size_t)mb * nb, NULL) );
     }
     return 0;
 }
@@ -770,11 +770,11 @@ int hicma_parsec_print_array_values(const void *array, int mb, int nb, int lda, 
 
 void hicma_parsec_convert_2h_bit(void *A, float *A_use, int mb, int nb, uint16_t decision)
 {
-    const omc_dtype_t src = (DENSE_DP == decision || LOW_RANK_DP == decision) ? OMC_FP64 : OMC_FP32;
+    const omnicast_dtype_t src = (DENSE_DP == decision || LOW_RANK_DP == decision) ? OMNICAST_FP64 : OMNICAST_FP32;
     const size_t count = (size_t)mb * nb;
     /* the FP16 values in the first half of A_use, then widened in place */
-    HICMA_OMC( omc_convert(src, A, OMC_FP16, A_use, count, NULL) );
-    HICMA_OMC( omc_convert_inplace(OMC_FP16, OMC_FP32, A_use, count, NULL) );
+    HICMA_OMNICAST( omnicast_convert(src, A, OMNICAST_FP16, A_use, count, NULL) );
+    HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, A_use, count, NULL) );
 }
 
 int convert_datatype_adaptive_unary_CPU(void *A, int mb, int nb, int lda, uint16_t decision, int convert_direction, int enable_stochastic_rounding, uint64_t sr_seed, size_t *size)
@@ -789,13 +789,13 @@ int convert_datatype_adaptive_unary_CPU(void *A, int mb, int nb, int lda, uint16
                 (unsigned)decision);
         exit(1);
     }
-    const omc_dtype_t low = hicma_parsec_omc_dtype(decision);
+    const omnicast_dtype_t low = hicma_parsec_omnicast_dtype(decision);
     if( 0 == convert_direction ) {
         /* stochastic rounding for FP32, as before (contiguous tile, positions (i, j)) */
         const int sr = enable_stochastic_rounding && DENSE_SP == decision;
-        HICMA_OMC( omc_convert_inplace_2d(OMC_FP64, low, A, mb, mb, nb, HICMA_OMC_SR(sr, sr_seed)) );
+        HICMA_OMNICAST( omnicast_convert_inplace_2d(OMNICAST_FP64, low, A, mb, mb, nb, HICMA_OMNICAST_SR(sr, sr_seed)));
     } else {
-        HICMA_OMC( omc_convert_inplace(low, OMC_FP64, A, (size_t)mb * nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_inplace(low, OMNICAST_FP64, A, (size_t)mb * nb, NULL) );
     }
     return 0;
 }
@@ -868,7 +868,7 @@ struct hicma_host_operand_cache_s {
 
 void hicma_host_operand_convert(const void *S, void *T, int mb, int nb)
 {
-    HICMA_OMC( omc_convert_2d(OMC_FP64, S, mb, OMC_FP32, T, mb, mb, nb, NULL) );
+    HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, S, mb, OMNICAST_FP32, T, mb, mb, nb, NULL) );
 }
 
 static inline hicma_host_operand_slot_t *hicma_host_operand_slot(hicma_host_operand_cache_t *c, int m, int k)
@@ -1169,12 +1169,12 @@ int convert_datatype_adaptive_unary_GPU(void *A, int mb, int nb, int lda,
     (void)lda;
     if( !A || !size ) return -1;
     if( DENSE_SP != decision && DENSE_HP != decision ) return 0;
-    const omc_dtype_t low = hicma_parsec_omc_dtype(decision);
+    const omnicast_dtype_t low = hicma_parsec_omnicast_dtype(decision);
     if( 0 == convert_direction ) {
-        HICMA_OMC( omc_gpu_convert_inplace_2d(OMC_FP64, low, A, mb, mb, nb,
-                                              HICMA_OMC_SR(enable_stochastic_rounding, sr_seed), stream) );
+        HICMA_OMNICAST( omnicast_gpu_convert_inplace_2d(OMNICAST_FP64, low, A, mb, mb, nb,
+                                                        HICMA_OMNICAST_SR(enable_stochastic_rounding, sr_seed), stream) );
     } else {
-        HICMA_OMC( omc_gpu_convert_inplace(low, OMC_FP64, A, (size_t)mb * nb, NULL, stream) );
+        HICMA_OMNICAST( omnicast_gpu_convert_inplace(low, OMNICAST_FP64, A, (size_t)mb * nb, NULL, stream) );
     }
     return 0;
 }
@@ -1187,18 +1187,18 @@ int convert_datatype_adaptive_unary_GPU(void *A, int mb, int nb, int lda,
  * 1/s_A and 1/s_B through its A/B scale pointers. Powers of two make both
  * s * S (before rounding to FP8) and 1/s exact. The scale is computed in the
  * source precision, so FP64 entries below FLT_MIN survive. */
-void hicma_parsec_fp8_operand_GPU(omc_dtype_t src_type, int nrows, int ncols,
+void hicma_parsec_fp8_operand_GPU(omnicast_dtype_t src_type, int nrows, int ncols,
         const void *S, int lds, void *T, int ldt, int padded_rows, int padded_cols,
         float *scale, int scaling, cudaStream_t stream)
 {
     /* cuBLASLt takes only TN for FP8: T is the transpose, padded_cols rows by
      * padded_rows columns, zero outside the tile */
-    omc_options_t o = {0};
-    o.flags = OMC_FLAG_SATURATE | OMC_FLAG_TRANSPOSE;
+    omnicast_options_t o = {0};
+    o.flags = OMNICAST_FLAG_SATURATE | OMNICAST_FLAG_TRANSPOSE;
     o.dst_rows = padded_cols;
     o.dst_cols = padded_rows;
     if( scaling ) {
-        o.scale_mode = OMC_SCALE_DYNAMIC_POW2;   /* s * max|S| <= 448, writes {amax, s, 1/s} */
+        o.scale_mode = OMNICAST_SCALE_DYNAMIC_POW2;   /* s * max|S| <= 448, writes {amax, s, 1/s} */
         o.scale_ptr = scale;
     } else {
         static const float unscaled[3] = {0.0f, 1.0f, 1.0f};
@@ -1207,7 +1207,7 @@ void hicma_parsec_fp8_operand_GPU(omc_dtype_t src_type, int nrows, int ncols,
             abort();
         }
     }
-    HICMA_OMC( omc_gpu_convert_2d(src_type, S, lds, OMC_FP8_E4M3, T, ldt, nrows, ncols, &o, stream) );
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(src_type, S, lds, OMNICAST_FP8_E4M3, T, ldt, nrows, ncols, &o, stream) );
 }
 
 static void hicma_operand_cache_check(cudaError_t err, const char *what)
@@ -1221,18 +1221,18 @@ static void hicma_operand_cache_check(cudaError_t err, const char *what)
 void hicma_operand_convert(const hicma_operand_conv_t *cv, void *T, int mb, cudaStream_t stream)
 {
 #if HAVE_FP8
-    if( OMC_FP8_E4M3 == cv->dst_type ) {
+    if( OMNICAST_FP8_E4M3 == cv->dst_type ) {
         int ld = hicma_fp8_ld(mb);
         hicma_parsec_fp8_operand_GPU(cv->src_type, cv->nrows, cv->ncols, cv->S, cv->lds, T, ld, ld, ld,
                 hicma_fp8_tile_scale(T, mb), cv->fp8_scaling, stream);
         return;
     }
 #endif
-    omc_options_t o = {0};
-    if( cv->sr ) { o.rounding = OMC_ROUND_STOCHASTIC; o.seed = cv->seed; }
-    if( 1.0f != cv->scale ) { o.scale_mode = OMC_SCALE_HOST; o.scale = cv->scale; }
-    HICMA_OMC( omc_gpu_convert_2d(cv->src_type, cv->S, cv->lds, cv->dst_type, T, mb, cv->nrows, cv->ncols,
-                                  (cv->sr || 1.0f != cv->scale) ? &o : NULL, stream) );
+    omnicast_options_t o = {0};
+    if( cv->sr ) { o.rounding = OMNICAST_ROUND_STOCHASTIC; o.seed = cv->seed; }
+    if( 1.0f != cv->scale ) { o.scale_mode = OMNICAST_SCALE_HOST; o.scale = cv->scale; }
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(cv->src_type, cv->S, cv->lds, cv->dst_type, T, mb, cv->nrows, cv->ncols,
+                                            (cv->sr || 1.0f != cv->scale) ? &o : NULL, stream) );
 }
 
 /* Take one more slot from the device memory zone; NULL (and no more tries)

@@ -118,11 +118,7 @@ extern "C" %{
 {
     parsec_matrix_check_norm_diff_taskpool_t* taskpool = NULL;
 
-    // Select appropriate matrix descriptor based on band size and memory settings
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;;
-    if( params_tlr->band_size_dense >= params_tlr->NT && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
 
     taskpool = parsec_matrix_check_norm_diff_new( A, Ar, params_tlr, params_kernel );

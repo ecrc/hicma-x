@@ -343,15 +343,9 @@ hicma_parsec_matrix_compress_New( parsec_context_t *parsec,
 
 
     #if PREDICTION
-        parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix(  (parsec_tiled_matrix_t *)&data->dcA, 0, 0, params_tlr->NP, params_tlr->NP);
-        if( params_tlr->band_size_dense >= A->nt && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-            A = parsec_tiled_matrix_submatrix(  (parsec_tiled_matrix_t *)&data->dcAd, 0, 0, params_tlr->NP, params_tlr->NP); 
-        }
+        parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix( hicma_parsec_matrix_A(data, params_tlr), 0, 0, params_tlr->NP, params_tlr->NP );
     #else
-        parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;;
-        if( params_tlr->band_size_dense >= A->nt && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;    
-        }
+        parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
     #endif
 
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
@@ -462,15 +456,9 @@ int hicma_parsec_matrix_compress( parsec_context_t *parsec,
     }
 
 #if PREDICTION
-    parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix(  (parsec_tiled_matrix_t *)&data->dcA, 0, 0, params_tlr->NP, params_tlr->NP);
-    if( params_tlr->band_size_dense >= A->nt && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = parsec_tiled_matrix_submatrix(  (parsec_tiled_matrix_t *)&data->dcAd, 0, 0, params_tlr->NP, params_tlr->NP); 
-    }
+    parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix( hicma_parsec_matrix_A(data, params_tlr), 0, 0, params_tlr->NP, params_tlr->NP );
 #else
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;;
-    if( params_tlr->band_size_dense >= A->nt && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;    
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
 #endif
 
     /* Only for 1 vp */

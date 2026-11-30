@@ -140,18 +140,11 @@ potrf_L_dense_mp_gpu_fp8_sp_New( parsec_context_t *parsec,
     int compmaxrank = params->compmaxrank;
     int storagemaxrank = params->genmaxrank;
 
-    /* The matrix: dcAd when it is dense and contiguous, dcA otherwise */
 #if PREDICTION
     /* Prediction mode (GENOMICS) factorizes the leading NP x NP submatrix */
-    parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix( (parsec_tiled_matrix_t *)&data->dcA, 0, 0, params->NP, params->NP );
-    if( params->band_size_dense >= A->nt && params->auto_band == 0 && !params->adaptive_memory ) {
-        A = parsec_tiled_matrix_submatrix( (parsec_tiled_matrix_t *)&data->dcAd, 0, 0, params->NP, params->NP );
-    }
+    parsec_tiled_matrix_t *A = parsec_tiled_matrix_submatrix( hicma_parsec_matrix_A(data, params), 0, 0, params->NP, params->NP );
 #else
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= A->nt && params->auto_band == 0 && !params->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
 #endif
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
     parsec_tiled_matrix_t *Rank = (parsec_tiled_matrix_t *)&data->dcRank;

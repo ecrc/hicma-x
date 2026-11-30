@@ -30,8 +30,8 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   of `hicma_parsec.cu`/`hicma_parsec_hip.cu` (`double2half_GPU`,
   `float2fp8_padded_GPU`, `hicma_fp8_scaled_convert_GPU`, `memcpy_*_GPU`, ...),
   the stochastic-rounding sources, the `convert_*_unary/binary_CPU` loops and
-  the `LAPACKE_dlag2s`/`slag2d` tile conversions. Call sites use `omc_*`
-  through `HICMA_OMC()`/`HICMA_OMC_SR()` (`hicma_parsec_datatype_convert.h`);
+  the `LAPACKE_dlag2s`/`slag2d` tile conversions. Call sites use `omnicast_*`
+  through `HICMA_OMNICAST()`/`HICMA_OMNICAST_SR()` (`hicma_parsec_datatype_convert.h`);
   `hicma_parsec_fp8_operand_GPU` builds the scaled, transposed FP8 operand of
   the cuBLASLt matmul.
 - Same results: the accuracy of every CTest case is identical to all printed
@@ -86,7 +86,7 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   (some had changed under FTZ/DAZ; QingleiCao/OmniCast#2). The report,
   chapter 9.
 - OmniCast 2.1.1 (QingleiCao/OmniCast#3, #4): a failed OmniCast call on the
-  GPU names the CUDA or HIP call and its error, and `HICMA_OMC()` prints it,
+  GPU names the CUDA or HIP call and its error, and `HICMA_OMNICAST()` prints it,
   for instance "OmniCast: device runtime error: launch of k_cvt:
   cudaErrorInvalidConfiguration (invalid configuration argument)", where it
   printed only "device runtime error". OmniCast's launch check used to
@@ -95,6 +95,14 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   launched, and the error stays for the code that caused it. "Not ready",
   which HIP records after PaRSEC polls an unfinished event, is not an error
   (2.1.0 stopped 11 Radeon VII tests on it; the report, chapter 12).
+- OmniCast 2.2.0 (QingleiCao/OmniCast#6, tag `v2.2.0`): OmniCast's names
+  are spelled out (`omnicast_convert`, `omnicast_gpu_convert_2d`,
+  `OMNICAST_FP64`, ...; they were `omc_` / `OMC_`), with the old names kept
+  as deprecated aliases until OmniCast 3.0.
+  HiCMA-X uses the new names only (it builds with `OMNICAST_NO_COMPAT`), and
+  its check wrapper is `HICMA_OMNICAST()` (was `HICMA_OMC()`), like
+  `HICMA_CUBLAS()`. An install adds `include/omnicast/omnicast_compat.h`. No
+  change in results.
 - Host operand cache for kind 10 on CPUs (`--operand_cache`, default on).
   With runtime decisions, every CPU GEMM that picks FP32 converted both of
   its FP64 panel tiles again: 9342 conversions of 496 tiles at N = 16384. A
@@ -234,7 +242,7 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   on, to a wrong factor ("not positive definite", residual 7.6e+01 with one
   TRSM failed on purpose) or a later, unrelated error. A failed call now stops
   the run with the file, the line and the status name (`HICMA_CUBLAS()`,
-  `HICMA_CUSOLVER()` in `hicma_parsec_internal.h`, as `HICMA_OMC()` for
+  `HICMA_CUSOLVER()` in `hicma_parsec_internal.h`, as `HICMA_OMNICAST()` for
   OmniCast). The cuBLAS handle setup checked `cublasCreate`'s status again
   after `cublasSetStream` instead of `cublasSetStream`'s own; the cuBLASLt
   descriptor attributes are checked too. Results do not change
@@ -319,8 +327,9 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - `hicma_parsec_matrix_sum(parsec, A, Ar, decisions, lower)`: the sum of a
   tiled matrix whose tiles are stored in different precisions (FP64/FP32 per
   decision, low-rank U and V with their ranks), identical on every process and
-  for every process grid; replaces the single-precision `matrix_dsum` and
-  `matrix_ssum`, whose tile task never stored its partial sum. Test
+  for every process grid; replaces `matrix_dsum` and `matrix_ssum`, which
+  read every tile in one precision (FP64 or FP32) whatever its storage and
+  added the per-tile sums in scheduling order. Test
   `testing_matrix_sum` (CTest `matrix_sum`, `matrix_sum_np2`), including
   low-rank tiles in a partial last tile row, where V has more rows than U.
 - The compile-time switches of `hicma_parsec_internal.h` can be set with

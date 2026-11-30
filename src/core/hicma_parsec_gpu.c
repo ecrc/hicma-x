@@ -154,6 +154,7 @@ void disable_GPU( parsec_taskpool_t * tp ) {
             tp->devices_index_mask &= ~(1<<i);
     }
 }
+
 int lookup_gpu_workspace_j( parsec_device_cuda_module_t *cuda_device,
         parsec_cuda_exec_stream_t *cuda_stream ) {
     int j;
@@ -261,7 +262,7 @@ void hicma_operand_cache_stats( hicma_parsec_data_t *data, uint64_t stats[5], in
     for( int q = 0; q < 5; q++ ) stats[q] = 0;
     if( NULL == data->ws_gpu ) return;
     for( int i = 0; i < (int)parsec_nb_devices; i++ ) {
-        for( int t = 0; t < HICMA_OPC_NUM; t++ ) {
+        for( int t = 0; t < HICMA_OPERAND_CACHE_COUNT; t++ ) {
             hicma_operand_cache_t *c = data->ws_gpu->gpu_workspace[i].operand_cache[t];
             if( NULL == c ) continue;
             pthread_mutex_lock(&c->lock);
@@ -309,7 +310,7 @@ void workspace_memory_free( parsec_potrf_workspace_t *ws)
         if( NULL == device ) continue;
         if( device->type != PARSEC_DEV_CUDA && device->type != PARSEC_DEV_HIP ) continue;
 
-        for( int t = 0; t < HICMA_OPC_NUM; t++ ) {
+        for( int t = 0; t < HICMA_OPERAND_CACHE_COUNT; t++ ) {
             hicma_operand_cache_destroy(ws->gpu_workspace[i].operand_cache[t], ws->gpu_workspace[i].cuda_device);
             ws->gpu_workspace[i].operand_cache[t] = NULL;
         }
@@ -531,12 +532,15 @@ void gpu_handle_fini( hicma_parsec_data_t *data ) {
 }
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-/* rocBLAS and rocSOLVER set a handle up (workspace, kernel code objects) at
- * its first call, which in a GPU run happened inside the factorization: on an
- * MI210 the first dense factorization at N=8192 took 0.52 s and the next ones
- * 0.055 s (DPLASMA: 0.126 s, then 0.060 s). Call every handle of a stream once,
- * at tile size, with the routines and precisions the Cholesky uses; the
- * buffers are scratch and are zeroed again afterwards. */
+/* rocBLAS sets a handle up (workspace, kernel code objects) at its first
+ * call, which in a GPU run happened inside the factorization: on an MI210 the
+ * first dense factorization at N=8192 took 0.52 s and the next ones 0.055 s
+ * (DPLASMA: 0.126 s, then 0.060 s; 0.058 s for the first one with this
+ * warm-up). Call every handle of a stream once, at tile size, with the
+ * routines and precisions the Cholesky uses, including the GPU POTRF
+ * (hicma_potrf_lower_hip_*, which calls hipBLAS); the buffers are scratch and
+ * are zeroed again afterwards. HIP only: the gap was measured on AMD GPUs;
+ * CUDA builds have no such warm-up. */
 static void hicma_gpu_handles_warmup( parsec_potrf_stream_workspace_t *sw, hipStream_t stream, int mb )
 {
     void *A = sw->gpu_buffer_A, *B = sw->gpu_buffer_B, *C = sw->gpu_buffer_C;
@@ -861,11 +865,11 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
         {
             parsec_potrf_gpu_workspace_t *gw = &data->ws_gpu->gpu_workspace[i];
             if( params->fp8_enabled ) {
-                gw->operand_cache[HICMA_OPC_FP8] = hicma_operand_cache_create(cuda_device, params, mb,
+                gw->operand_cache[HICMA_OPERAND_CACHE_FP8] = hicma_operand_cache_create(cuda_device, params, mb,
                         (size_t)hicma_fp8_tile_bytes(mb));
             }
-            gw->operand_cache[HICMA_OPC_2B] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 2);
-            gw->operand_cache[HICMA_OPC_4B] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 4);
+            gw->operand_cache[HICMA_OPERAND_CACHE_16BIT] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 2);
+            gw->operand_cache[HICMA_OPERAND_CACHE_32BIT] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 4);
             for(int j = 2; j < cuda_device->super.max_exec_streams; j++) {
                 gw->stream_workspace[j].operand_cache = gw->operand_cache;
             }

@@ -517,56 +517,56 @@ int hicma_parsec_Lapack_to_Tile_sym(parsec_context_t *parsec,
 
    Call sites use the OmniCast API directly, for instance
 
-       HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, A, lda, OMC_FP16, A_h, lda,
-                                     m, n, HICMA_OMC_SR(sr_on, seed), stream) );
+       HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, A, lda, OMNICAST_FP16, A_h, lda,
+                                               m, n, HICMA_OMNICAST_SR(sr_on, seed), stream) );
 
    The helpers below map HiCMA-X tile precisions to OmniCast types and carry
    the HiCMA-X conventions (seed per tile, FP8 operand layout of cuBLASLt).
    ============================================================================ */
 
 /** Prints the call site, OmniCast's status and, for a GPU failure, the
- *  CUDA/HIP call and error OmniCast recorded; then aborts (HICMA_OMC). */
-static inline void hicma_omc_fail(omc_status_t status, const char *file, int line)
+ *  CUDA/HIP call and error OmniCast recorded; then aborts (HICMA_OMNICAST). */
+static inline void hicma_omnicast_fail(omnicast_status_t status, const char *file, int line)
 {
-    const char *detail = (OMC_ERROR_DEVICE == status || OMC_ERROR_ALLOCATION == status)
-                         ? omc_last_error_detail() : "";
-    fprintf(stderr, "%s:%d: OmniCast: %s%s%s\n", file, line, omc_status_string(status),
+    const char *detail = (OMNICAST_ERROR_DEVICE == status || OMNICAST_ERROR_ALLOCATION == status)
+                         ? omnicast_last_error_detail() : "";
+    fprintf(stderr, "%s:%d: OmniCast: %s%s%s\n", file, line, omnicast_status_string(status),
             detail[0] ? ": " : "", detail);
     abort();
 }
 
 /** Abort with the call site when an OmniCast call fails: a failure means a
  *  wrong argument or a dead GPU context, not a condition to recover from. */
-#define HICMA_OMC(call) do {                                                       \
-        omc_status_t hicma_omc_status_ = (call);                                   \
-        if( OMC_SUCCESS != hicma_omc_status_ )                                     \
-            hicma_omc_fail(hicma_omc_status_, __FILE__, __LINE__);                 \
+#define HICMA_OMNICAST(call) do {                                            \
+        omnicast_status_t hicma_omnicast_status_ = (call);                   \
+        if( OMNICAST_SUCCESS != hicma_omnicast_status_ )                     \
+            hicma_omnicast_fail(hicma_omnicast_status_, __FILE__, __LINE__); \
     } while(0)
 
 /** OmniCast options for stochastic rounding with the given seed when `on`,
  *  NULL (round to nearest even) otherwise. C only (compound literal). */
-#define HICMA_OMC_SR(on_, seed_) \
-    ((on_) ? &(omc_options_t){ .rounding = OMC_ROUND_STOCHASTIC, .seed = (seed_) } \
-          : (const omc_options_t *)NULL)
+#define HICMA_OMNICAST_SR(on_, seed_) \
+    ((on_) ? &(omnicast_options_t){ .rounding = OMNICAST_ROUND_STOCHASTIC, .seed = (seed_) } \
+          : (const omnicast_options_t *)NULL)
 
 /** FP32 -> FP16 (round to nearest even) of a host scalar, stored at h (2 bytes):
  *  the alpha/beta of FP16-compute cuBLAS calls */
 static inline void hicma_parsec_fp32_to_fp16_host(float x, void *h)
 {
-    const uint16_t b = omc_fp32_to_fp16(x);
+    const uint16_t b = omnicast_fp32_to_fp16(x);
     memcpy(h, &b, sizeof(b));
 }
 
 /** OmniCast options that multiply by `s` before converting. C only. */
-#define HICMA_OMC_SCALED(s_) (&(omc_options_t){ .scale_mode = OMC_SCALE_HOST, .scale = (s_) })
+#define HICMA_OMNICAST_SCALED(s_) (&(omnicast_options_t){ .scale_mode = OMNICAST_SCALE_HOST, .scale = (s_) })
 
 /**
  * @brief OmniCast element type of a HiCMA-X tile precision
  *
- * DENSE_DP and LOW_RANK_DP: OMC_FP64; DENSE_SP and LOW_RANK_SP: OMC_FP32;
- * DENSE_HP: OMC_FP16; DENSE_FP8: OMC_FP8_E4M3. Exits on anything else.
+ * DENSE_DP and LOW_RANK_DP: OMNICAST_FP64; DENSE_SP and LOW_RANK_SP: OMNICAST_FP32;
+ * DENSE_HP: OMNICAST_FP16; DENSE_FP8: OMNICAST_FP8_E4M3. Exits on anything else.
  */
-omc_dtype_t hicma_parsec_omc_dtype(uint16_t precision);
+omnicast_dtype_t hicma_parsec_omnicast_dtype(uint16_t precision);
 
 /**
  * @brief Unified datatype conversion function (unary, in place)
@@ -782,8 +782,8 @@ int convert_datatype_adaptive_unary_CPU(void *A, int mb, int nb, int lda, uint16
 /**
  * @brief Seed of the stochastic rounding of the elements of tile (m, n)
  *
- * Stochastic rounding (OmniCast, OMC_ROUND_STOCHASTIC) takes the seed of the
- * tile its input belongs to (HICMA_OMC_SR(on, hicma_parsec_sr_seed(m, n))). The random number of each element is a hash of its
+ * Stochastic rounding (OmniCast, OMNICAST_ROUND_STOCHASTIC) takes the seed of the
+ * tile its input belongs to (HICMA_OMNICAST_SR(on, hicma_parsec_sr_seed(m, n))). The random number of each element is a hash of its
  * position in the tile, the seed and its value, so that the elements of
  * different tiles round independently, even where their values are equal,
  * and the results are reproducible.
@@ -925,7 +925,7 @@ int convert_datatype_adaptive_unary_GPU(void *A, int mb, int nb, int lda,
  * s * max|S| <= 448, and scale[0..2] (device) receives {max|S|, s, 1/s};
  * without, scale[0..2] = {0, 1, 1}. cuBLASLt reads 1/s from scale[2].
  */
-void hicma_parsec_fp8_operand_GPU(omc_dtype_t src_type, int nrows, int ncols,
+void hicma_parsec_fp8_operand_GPU(omnicast_dtype_t src_type, int nrows, int ncols,
         const void *S, int lds, void *T, int ldt, int padded_rows, int padded_cols,
         float *scale, int scaling, cudaStream_t stream);
 
@@ -934,12 +934,12 @@ void hicma_parsec_fp8_operand_GPU(omc_dtype_t src_type, int nrows, int ncols,
  *
  * S (src_type, nrows by ncols, leading dimension lds) to dst_type with
  * leading dimension mb, rounded stochastically (seed) if sr, multiplied by
- * scale unless 1. dst_type OMC_FP8_E4M3: the FP8 GEMM operand of
+ * scale unless 1. dst_type OMNICAST_FP8_E4M3: the FP8 GEMM operand of
  * hicma_parsec_fp8_operand_GPU (transposed, padded to hicma_fp8_ld(mb),
  * scaled per tile if fp8_scaling, scale at hicma_fp8_tile_scale(buf, mb)).
  */
 typedef struct hicma_operand_conv_s {
-    omc_dtype_t src_type, dst_type;
+    omnicast_dtype_t src_type, dst_type;
     const void *S;
     int lds, nrows, ncols;
     int sr;

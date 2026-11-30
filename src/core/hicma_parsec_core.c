@@ -136,15 +136,15 @@ static float hicma_fp16_operand_scale(double fnorm)
     return ldexpf(1.0f, (int)e);
 }
 #define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, F, ldf, OMC_FP16, H, ldh, m, n, HICMA_OMC_SCALED(s), st) )
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
 #define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, F, ldf, OMC_FP16, H, ldh, m, n, HICMA_OMC_SCALED(s), st) )
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
 #else
 #define hicma_fp16_operand_scale(fnorm) 1.0f
 #define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, F, ldf, OMC_FP16, H, ldh, m, n, NULL, st) )
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, NULL, st) )
 #define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, F, ldf, OMC_FP16, H, ldh, m, n, NULL, st) )
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, F, ldf, OMNICAST_FP16, H, ldh, m, n, NULL, st) )
 #endif
 #endif
 
@@ -278,8 +278,12 @@ static void hicma_parsec_warn_sr_hp_cpu(void)
         abort();                                                                 \
     } while(0)
 
-/* The FP32 copy of an FP64 panel tile for a CPU GEMM: a copy in the host
- * operand cache (pinned, handle) or a work buffer of `pool` (buf) */
+/* The FP32 copy of an FP64 panel tile that a CPU GEMM of kind 10 reads (runs
+ * without GPUs, runtime decisions). Either the host operand cache has it
+ * (handle: its cache entry, which stays in the cache at least until
+ * hicma_cpu_operand_done, so it cannot be evicted while the GEMM reads it), or,
+ * with the cache off or full, it was converted for this GEMM alone into a work
+ * buffer of `pool` (buf). */
 typedef struct hicma_cpu_operand_s {
     void *buf;
     parsec_memory_pool_t *pool;
@@ -320,23 +324,27 @@ static void hicma_cpu_operand_done(hicma_parsec_params_t *params_tlr, parsec_til
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-/* A GEMM operand held in a slot of an operand cache until the GEMM reading it
- * is enqueued (hicma_operand_release) */
+/* A GEMM operand that lives in a slot of a GPU operand cache. From
+ * hicma_operand_cache_get until hicma_operand_release the slot is held (its
+ * `pins` count is up), so no other stream can overwrite it in between. The
+ * release comes right after the GEMM that reads the slot is enqueued: it
+ * records the slot's `done` event of this stream behind that GEMM, and a later
+ * overwrite of the slot waits for that event. */
 typedef struct hicma_operand_hold_s {
     hicma_operand_cache_t *c;
     void *buf;
 } hicma_operand_hold_t;
 
 /* The device's operand cache for tiles converted to dst_type; NULL for FP64 */
-static hicma_operand_cache_t *hicma_operand_cache_for(parsec_potrf_stream_workspace_t *ws, omc_dtype_t dst_type)
+static hicma_operand_cache_t *hicma_operand_cache_for(parsec_potrf_stream_workspace_t *ws, omnicast_dtype_t dst_type)
 {
     if( NULL == ws->operand_cache ) return NULL;
     switch( dst_type ) {
-        case OMC_FP8_E4M3: return ws->operand_cache[HICMA_OPC_FP8];
-        case OMC_FP16:
-        case OMC_BF16:     return ws->operand_cache[HICMA_OPC_2B];
-        case OMC_FP32:     return ws->operand_cache[HICMA_OPC_4B];
-        default:           return NULL;
+        case OMNICAST_FP8_E4M3: return ws->operand_cache[HICMA_OPERAND_CACHE_FP8];
+        case OMNICAST_FP16:
+        case OMNICAST_BF16:     return ws->operand_cache[HICMA_OPERAND_CACHE_16BIT];
+        case OMNICAST_FP32:     return ws->operand_cache[HICMA_OPERAND_CACHE_32BIT];
+        default:                return NULL;
     }
 }
 
@@ -660,8 +668,11 @@ static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr)
 }
 #endif
 
-/* See hicma_parsec_core.h. The copy's old content is stale (the stage-in
- * replaces it), so it is not kept. */
+/* See hicma_parsec_core.h. It only acts after a CPU GEMM of kind 10 widened a
+ * tile to FP64 in a process with GPUs, which needs a forced CPU placement (by
+ * default every GEMM of a GPU run is on a GPU); otherwise every GPU copy is
+ * large enough and this is parsec_default_gpu_stage_in. The copy's old content
+ * is stale (the stage-in replaces it), so it is not kept. */
 int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
                        parsec_gpu_exec_stream_t *gpu_stream)
 {
@@ -810,13 +821,13 @@ static void *hicma_cpu_promote_tile_fp64(hicma_parsec_params_t *params_tlr,
                     m, n, k);
             exit(1);
         }
-        HICMA_OMC( omc_convert(OMC_FP32, C, OMC_FP64, C_new, count, NULL) );
+        HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, C, OMNICAST_FP64, C_new, count, NULL) );
         hicma_host_deferred_push(C);
         C_copy->device_private = C_new;
         *capacity = 0;  /* FP64-sized again */
         C = C_new;
     } else {
-        HICMA_OMC( omc_convert_inplace(OMC_FP32, OMC_FP64, C, count, NULL) );
+        HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP64, C, count, NULL) );
     }
     if( NULL != C_copy && NULL != C_copy->original && C_copy->original->span < dp_bytes ) {
         C_copy->original->span = dp_bytes;
@@ -1364,8 +1375,8 @@ void hicma_parsec_core_trsm_cpu( parsec_tiled_matrix_t* descA,
         if( DENSE_DP == params_tlr->decisions_send[k*params_tlr->NT+k] ) {
             // Convert double precision T to single precision for computation
 			hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-			HICMA_OMC( omc_convert_2d(OMC_FP64, T, descA->mb, OMC_FP32, T_s, descA->mb, descA->mb, descA->nb,
-			        HICMA_OMC_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(k, k))) );
+			HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, T, descA->mb, OMNICAST_FP32, T_s, descA->mb, descA->mb, descA->nb,
+			        HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(k, k))) );
 			T_use = T_s;
 		}
 
@@ -1430,7 +1441,8 @@ void hicma_parsec_core_trsm_cpu( parsec_tiled_matrix_t* descA,
         /* Convert triangular matrix T to single precision */
         void *T_s = parsec_private_memory_pop( p_work_full_sp );
         hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-        HICMA_OMC( omc_convert_2d(OMC_FP64, T, descA->mb, OMC_FP32, T_s, descA->mb, descA->mb, descA->nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, T, descA->mb, OMNICAST_FP32, T_s, descA->mb, descA->mb,
+                descA->nb, NULL) );
 
         // Low-rank single precision TRSM: V <- T^{-1} V (see the DP case)
         CORE_strsm(PlasmaLeft, PlasmaLower, PlasmaNoTrans, PlasmaNonUnit,
@@ -1493,7 +1505,8 @@ void hicma_parsec_core_syrk_cpu( parsec_tiled_matrix_t* descA,
             if( DENSE_DP != params_tlr->decisions[k*descA->lmt+m] ) {
                 A_d = parsec_private_memory_pop( p_work_full_dp );
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+                HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                        descA->mb, descA->nb, NULL) );
             }
 
             CORE_dsyrk(PlasmaLower, PlasmaNoTrans,
@@ -1528,7 +1541,8 @@ void hicma_parsec_core_syrk_cpu( parsec_tiled_matrix_t* descA,
         } else {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, rank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    rank * 2, NULL) );
             Au = (void *)A_d;
             Av = (void *)A_d + descA->mb * rank * sizeof(double);
         }
@@ -1635,7 +1649,8 @@ void hicma_parsec_core_syrk_runtime_decision_cpu( parsec_tiled_matrix_t* descA,
             if( DENSE_DP != Aprecision ) {
                 A_d = parsec_private_memory_pop( p_work_full_dp );
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+                HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                        descA->mb, descA->nb, NULL) );
             }
 
             CORE_dsyrk(PlasmaLower, PlasmaNoTrans,
@@ -1672,7 +1687,8 @@ void hicma_parsec_core_syrk_runtime_decision_cpu( parsec_tiled_matrix_t* descA,
         } else {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, rank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    rank * 2, NULL) );
             Au = (void *)A_d;
             Av = (void *)A_d + descA->mb * rank * sizeof(double);
         }
@@ -1821,7 +1837,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
         if( DENSE_DP != params_tlr->decisions[k*descA->lmt+m] ) {
             A_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             A_use = A_d;
         }
 
@@ -1829,7 +1846,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
         if( DENSE_DP != params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_d;
         }
 
@@ -1852,8 +1870,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
         if( DENSE_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_s = parsec_private_memory_pop( p_work_full_sp );
 			hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-			HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, descA->nb,
-			        HICMA_OMC_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, k))) );
+			HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb, descA->nb,
+			        HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, k))) );
 			A_use = A_s;
 		}
 
@@ -1861,8 +1879,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
 		if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
 			B_s = parsec_private_memory_pop( p_work_full_sp );
 			hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-			HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb,
-			        HICMA_OMC_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(n, k))) );
+			HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb, descA->nb,
+			        HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(n, k))) );
 			B_use = B_s;
 		}
 
@@ -1924,12 +1942,14 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
             //hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             //LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, descA->nb, A, descA->mb, A_s, descA->mb );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP64, A, OMC_FP16, A_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             A_use = A_h;
         } else {
             //A_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP16, A_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             A_use = A_h;
         }
 
@@ -1940,19 +1960,22 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
             //hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             //LAPACKE_dlag2s( LAPACK_COL_MAJOR, descA->mb, descA->nb, B, descA->mb, B_s, descA->mb );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP64, B, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         } else {
             //B_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         }
 
         /* First local GEMM convert C from single to half */
         if( 0 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         /* Call hgemm */
@@ -1965,7 +1988,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
         /* After last local GEMM convert C from half to single */
         if( n-1 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         parsec_private_memory_push(p_work_full_hp, A_h);
@@ -2085,7 +2109,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
         if( DENSE_DP != Aprecision ) {
             A_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             A_use = A_d;
         }
 
@@ -2094,7 +2119,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
         if( DENSE_DP != Bprecision ) {
             B_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_d;
         }
 
@@ -2127,7 +2153,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
             params_tlr->decisions[n*descA->lmt+m] = DENSE_DP;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP64, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             params_tlr->decisions[n*descA->lmt+m] = DENSE_SP;
         }
 #endif
@@ -2154,7 +2181,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
         /* For the first GEMM */
         //if( DENSE_DP != params_tlr->decisions[n*descA->lmt+m] ) {
         //    hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-        //    HICMA_OMC( omc_convert_inplace(OMC_FP32, OMC_FP64, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+        //    HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP64, C, (size_t)(descA->mb) * (descA->nb), NULL) );
         //}
 
         if( DENSE_DP == params_tlr->decisions[n*descA->lmt+m] ) {
@@ -2199,7 +2226,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
                 params_tlr->decisions[n*descA->lmt+m] = DENSE_DP;
             } else {
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_convert_inplace(OMC_FP64, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+                HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, C,
+                        (size_t)(descA->mb) * (descA->nb), NULL) );
                 params_tlr->decisions[n*descA->lmt+m] = DENSE_SP;
             }
 
@@ -2277,7 +2305,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
                 params_tlr->decisions[n*descA->lmt+m] = DENSE_DP;
             } else {
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_convert_inplace(OMC_FP64, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+                HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, C,
+                        (size_t)(descA->mb) * (descA->nb), NULL) );
                 params_tlr->decisions[n*descA->lmt+m] = DENSE_SP;
             }
         } else {
@@ -2314,22 +2343,26 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
         /* Convert datatype, A */
         if( DENSE_DP == Aprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP64, A, OMC_FP16, A_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             A_use = A_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP16, A_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             A_use = A_h;
         }
 
         /* Convert datatype, B */
         if( DENSE_DP == Bprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP64, B, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         }
 
@@ -2427,7 +2460,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_d;
         }
 
@@ -2435,7 +2469,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_d;
         }
 
@@ -2469,7 +2504,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_s;
         }
 
@@ -2477,7 +2513,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_s = parsec_private_memory_pop( p_work_full_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_s;
         }
 
@@ -2549,14 +2586,17 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
             A_s = parsec_private_memory_pop( p_work_full_sp );
             A_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A_s, OMC_FP16, A_h, (size_t)(descA->mb) * (Arank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A_s, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (Arank * 2),
+                    NULL) );
             A_use = A_h;
         } else {
             A_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP16, A_h, (size_t)(descA->mb) * (Arank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (Arank * 2),
+                    NULL) );
             A_use = A_h;
         }
 
@@ -2565,14 +2605,17 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
             B_s = parsec_private_memory_pop( p_work_full_sp );
             B_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B_s, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B_s, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         } else {
             B_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B, OMC_FP16, B_h, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
             B_use = B_h;
         }
 
@@ -2583,7 +2626,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         /* First local GEMM convert C from single to half */
         if( 0 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         /* tmp_mbr = trans(Av) * trans(B) */
@@ -2603,7 +2647,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         /* After last local GEMM convert C from half to single */
         if( n-1 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         /* Push back to mempool */
@@ -2703,7 +2748,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_d;
         }
 
@@ -2711,7 +2757,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, Brank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    Brank * 2, NULL) );
             B_use = B_d;
         }
 
@@ -2771,7 +2818,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_s;
         }
 
@@ -2779,7 +2827,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, Brank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    Brank * 2, NULL) );
             B_use = B_s;
         }
 
@@ -2900,14 +2949,17 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
             A_s = parsec_private_memory_pop( p_work_full_sp );
             A_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A_s, OMC_FP16, A_h, (size_t)(descA->mb) * (Arank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A_s, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (Arank * 2),
+                    NULL) );
             A_use = A_h;
         } else {
             A_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP16, A_h, (size_t)(descA->mb) * (Arank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP16, A_h, (size_t)(descA->mb) * (Arank * 2),
+                    NULL) );
             A_use = A_h;
         }
 
@@ -2916,14 +2968,17 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
             B_s = parsec_private_memory_pop( p_work_full_sp );
             B_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, Brank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    Brank * 2, NULL) );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B_s, OMC_FP16, B_h, (size_t)(descA->mb) * (Brank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B_s, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (Brank * 2),
+                    NULL) );
             B_use = B_h;
         } else {
             B_h = parsec_private_memory_pop( p_work_full_hp );
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert(OMC_FP32, B, OMC_FP16, B_h, (size_t)(descA->mb) * (Brank * 2), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B, OMNICAST_FP16, B_h, (size_t)(descA->mb) * (Brank * 2),
+                    NULL) );
             B_use = B_h;
         }
 
@@ -2936,7 +2991,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         /* First local GEMM convert C from single to half */
         if( 0 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         /* tmp_rr = trans(Av) * Bv */
@@ -2979,7 +3035,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         /* After last local GEMM convert C from half to single */
         if( n-1 == k ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
         }
 
         /* Push back to mempool */
@@ -3063,7 +3120,8 @@ int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_d;
         }
 
@@ -3071,7 +3129,8 @@ int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_full_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_d;
         }
 
@@ -3198,7 +3257,8 @@ int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_s;
         }
 
@@ -3206,7 +3266,8 @@ int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_s = parsec_private_memory_pop( p_work_full_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    descA->nb, NULL) );
             B_use = B_s;
         }
 
@@ -3405,7 +3466,8 @@ int hicma_parsec_core_gemm_lrC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_d;
         }
 
@@ -3413,7 +3475,8 @@ int hicma_parsec_core_gemm_lrC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_d = parsec_private_memory_pop( p_work_uv_dp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, Brank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    Brank * 2, NULL) );
             B_use = B_d;
         }
 
@@ -3544,7 +3607,8 @@ int hicma_parsec_core_gemm_lrC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             A_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb, descA->mb,
+                    Arank * 2, NULL) );
             A_use = A_s;
         }
 
@@ -3552,7 +3616,8 @@ int hicma_parsec_core_gemm_lrC_lrA_lrB_cpu( parsec_tiled_matrix_t* descA,
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             B_s = parsec_private_memory_pop( p_work_uv_sp );
             hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, Brank * 2, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    Brank * 2, NULL) );
             B_use = B_s;
         }
 
@@ -3968,8 +4033,8 @@ void hicma_parsec_core_trsm_gpu( parsec_tiled_matrix_t* descA,
 
             /* Convert datatype */
 			hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-			HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, T, descA->mb, OMC_FP32, T_s, descA->mb, descA->mb, descA->nb,
-			        HICMA_OMC_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(k, k)), cuda_stream->cuda_stream) );
+			HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, T, descA->mb, OMNICAST_FP32, T_s, descA->mb, descA->mb, descA->nb,
+			        HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(k, k)), cuda_stream->cuda_stream) );
 		}
 
 		HICMA_CUBLAS( cublasStrsm( handle, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER,
@@ -4053,7 +4118,8 @@ void hicma_parsec_core_syrk_gpu( parsec_tiled_matrix_t* descA,
 
                 /* Convert datatype */
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             }
 
             HICMA_CUBLAS( cublasDsyrk(handle, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N,
@@ -4084,7 +4150,8 @@ void hicma_parsec_core_syrk_gpu( parsec_tiled_matrix_t* descA,
 
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
 
             Au = (void *)A_d;
             Av = (void *)A_d + descA->mb * Arank * sizeof(double);
@@ -4193,7 +4260,8 @@ void hicma_parsec_core_syrk_runtime_decision_gpu( parsec_tiled_matrix_t* descA,
 
                 /* Convert datatype */
                 hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             }
 
             HICMA_CUBLAS( cublasDsyrk(handle, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N,
@@ -4350,14 +4418,16 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         /* Convert datatype, A */
         if( DENSE_DP != params_tlr->decisions_send[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             A_use = A_d;
         }
 
         /* Convert datatype, B */
         if( DENSE_DP != params_tlr->decisions_send[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             B_use = B_d;
         }
 
@@ -4377,19 +4447,19 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         /* Convert datatype, A */
         if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+m] ) {
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                    HICMA_CONV_SR(OMC_FP64, OMC_FP32, A, m, k), A_s, &A_hold);
+                    HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP32, A, m, k), A_s, &A_hold);
         } else if( DENSE_HP == params_tlr->decisions_send[k*descA->lmt+m] ) {
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                    HICMA_CONV(OMC_FP16, OMC_FP32, A, 0, 0), A_s, &A_hold);
+                    HICMA_CONV(OMNICAST_FP16, OMNICAST_FP32, A, 0, 0), A_s, &A_hold);
         }
 
         /* Convert datatype, B */
         if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+n] ) {
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                    HICMA_CONV_SR(OMC_FP64, OMC_FP32, B, n, k), B_s, &B_hold);
+                    HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP32, B, n, k), B_s, &B_hold);
         } else if( DENSE_HP == params_tlr->decisions_send[k*descA->lmt+n] ) {
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                    HICMA_CONV(OMC_FP16, OMC_FP32, B, 0, 0), B_s, &B_hold);
+                    HICMA_CONV(OMNICAST_FP16, OMNICAST_FP32, B, 0, 0), B_s, &B_hold);
         }
 
         float alpha = -1.0f, beta = 1.0f;
@@ -4413,19 +4483,19 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                     /* Convert datatype, A */
                     if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+m] ) {
                         A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV_SR(OMC_FP64, OMC_FP16, A, m, k), A_h, &A_hold);
+                                HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP16, A, m, k), A_h, &A_hold);
                     } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+m] ) {
                         A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV_SR(OMC_FP32, OMC_FP16, A, m, k), A_h, &A_hold);
+                                HICMA_CONV_SR(OMNICAST_FP32, OMNICAST_FP16, A, m, k), A_h, &A_hold);
                     }
 
                     /* Convert datatype, B */
                     if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+n] ) {
                         B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV_SR(OMC_FP64, OMC_FP16, B, n, k), B_h, &B_hold);
+                                HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP16, B, n, k), B_h, &B_hold);
                     } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+n] ) {
                         B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV_SR(OMC_FP32, OMC_FP16, B, n, k), B_h, &B_hold);
+                                HICMA_CONV_SR(OMNICAST_FP32, OMNICAST_FP16, B, n, k), B_h, &B_hold);
                     }
 
                     /* First local GEMM convert C from single to half */
@@ -4433,8 +4503,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                         /* Convert datatype */
                         hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
                         /* in place, single pass */
-                        HICMA_OMC( omc_gpu_convert_inplace_2d(OMC_FP32, OMC_FP16, C, descA->mb, descA->mb, descA->nb,
-                                HICMA_OMC_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n)), cuda_stream->cuda_stream) );
+                        HICMA_OMNICAST( omnicast_gpu_convert_inplace_2d(OMNICAST_FP32, OMNICAST_FP16, C, descA->mb, descA->mb, descA->nb,
+                                HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n)), cuda_stream->cuda_stream) );
                     }
 
                     /* Call hgemm */
@@ -4464,7 +4534,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                         /* Convert datatype */
                         hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
                         /* in place, single pass */
-                        HICMA_OMC( omc_gpu_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C,
+                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
                     }
 
                     break;
@@ -4476,19 +4547,19 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                     /* Convert datatype, A */
                     if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+m] ) {
                         A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV(OMC_FP64, OMC_BF16, A, 0, 0), A_h, &A_hold);
+                                HICMA_CONV(OMNICAST_FP64, OMNICAST_BF16, A, 0, 0), A_h, &A_hold);
                     } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+m] ) {
                         A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV(OMC_FP32, OMC_BF16, A, 0, 0), A_h, &A_hold);
+                                HICMA_CONV(OMNICAST_FP32, OMNICAST_BF16, A, 0, 0), A_h, &A_hold);
                     }
 
                     /* Convert datatype, B */
                     if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+n] ) {
                         B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV(OMC_FP64, OMC_BF16, B, 0, 0), B_h, &B_hold);
+                                HICMA_CONV(OMNICAST_FP64, OMNICAST_BF16, B, 0, 0), B_h, &B_hold);
                     } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+n] ) {
                         B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV(OMC_FP32, OMC_BF16, B, 0, 0), B_h, &B_hold);
+                                HICMA_CONV(OMNICAST_FP32, OMNICAST_BF16, B, 0, 0), B_h, &B_hold);
                     }
 
                     /* First local GEMM convert C from single to half */
@@ -4496,7 +4567,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                         /* Convert datatype */
                         hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
                         /* in place, single pass */
-                        HICMA_OMC( omc_gpu_convert_inplace(OMC_FP32, OMC_BF16, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP32, OMNICAST_BF16, C,
+                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
                     }
 
                     /* Call hgemm */
@@ -4522,7 +4594,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                         /* Convert datatype */
                         hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
                         /* in place, single pass */
-                        HICMA_OMC( omc_gpu_convert_inplace(OMC_BF16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_BF16, OMNICAST_FP32, C,
+                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
                     }
 
                     break;
@@ -4555,8 +4628,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
          * consumer: take their FP8 operand from the device's cache, which
          * converts each tile once for every GEMM reading it. */
         if( DENSE_DP == A_send || DENSE_SP == A_send || DENSE_HP == A_send ) {
-            hicma_operand_conv_t cv = *HICMA_CONV((DENSE_DP == A_send) ? OMC_FP64 : (DENSE_SP == A_send) ? OMC_FP32 : OMC_FP16,
-                    OMC_FP8_E4M3, A, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV((DENSE_DP == A_send) ? OMNICAST_FP64 : (DENSE_SP == A_send) ? OMNICAST_FP32 : OMNICAST_FP16,
+                    OMNICAST_FP8_E4M3, A, 0, 0);
             cv.nrows = tempmm;
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
                     &cv, A_fp8, &A_hold);
@@ -4567,8 +4640,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
 
         if( DENSE_DP == B_send || DENSE_SP == B_send || DENSE_HP == B_send ) {
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                    HICMA_CONV((DENSE_DP == B_send) ? OMC_FP64 : (DENSE_SP == B_send) ? OMC_FP32 : OMC_FP16,
-                               OMC_FP8_E4M3, B, 0, 0), B_fp8, &B_hold);
+                    HICMA_CONV((DENSE_DP == B_send) ? OMNICAST_FP64 : (DENSE_SP == B_send) ? OMNICAST_FP32 : OMNICAST_FP16,
+                               OMNICAST_FP8_E4M3, B, 0, 0), B_fp8, &B_hold);
         } else if( DENSE_FP8 != B_send ) {
             fprintf(stderr, "Precision B is not correct FP8: %d %d %d: %u!\n", m, n, k, (unsigned)B_send);
             HICMA_GPU_TIME_RETURN;
@@ -4722,7 +4795,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         }
         if( DENSE_DP != storage_decision ) {
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP64, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
             this_task->data._f_C.data_out->original->span =
                 (size_t)descA->mb * (size_t)descA->nb * sizeof(float);
             params_tlr->decisions[idx_C] = DENSE_SP;
@@ -4777,7 +4851,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
         if( DENSE_SP == Aprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, tempmm, tempnn, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, tempmm,
+                    tempnn, NULL, cuda_stream->cuda_stream) );
             A_use = A_d;
         } else if( DENSE_DP != Aprecision ) {
             fprintf(stderr, "Unsupported A precision in DP GEMM: %u (%d,%d,%d)\n", (unsigned)Aprecision, m, n, k);
@@ -4788,7 +4863,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         //if( DENSE_DP != params_tlr->decisions[k*descA->lmt+n] ) {
         if( DENSE_SP == Bprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, tempmm, tempnn, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, tempmm,
+                    tempnn, NULL, cuda_stream->cuda_stream) );
             B_use = B_d;
         } else if( DENSE_DP != Bprecision ) {
             fprintf(stderr, "Unsupported B precision in DP GEMM: %u (%d,%d,%d)\n", (unsigned)Bprecision, m, n, k);
@@ -4798,7 +4874,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         /* Convert datatype, C */
         if( DENSE_DP != Cprecision ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, C, descA->mb, OMC_FP64, C_d, descA->mb, tempmm, tempnn, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, C, descA->mb, OMNICAST_FP64, C_d, descA->mb, tempmm,
+                    tempnn, NULL, cuda_stream->cuda_stream) );
             C_use = C_d;
         }
 
@@ -4854,7 +4931,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                 }
             }
 
-            HICMA_OMC( omc_gpu_convert(OMC_FP64, C_use, OMC_FP64, C, (size_t)tempmm * tempnn, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert(OMNICAST_FP64, C_use, OMNICAST_FP64, C, (size_t)tempmm * tempnn, NULL,
+                    cuda_stream->cuda_stream) );
         }
         params_tlr->decisions[idx_C] = DENSE_DP;
 
@@ -4862,7 +4940,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
     } else if( DENSE_SP == new_decision ) {
         /* Convert datatype, A */
         if( DENSE_DP == Aprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP64, OMC_FP32, A, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP64, OMNICAST_FP32, A, 0, 0);
             cv.nrows = tempmm;
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
                     &cv, A_s, &A_hold);
@@ -4873,7 +4951,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
         /* Convert datatype, B */
         if( DENSE_DP == Bprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP64, OMC_FP32, B, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP64, OMNICAST_FP32, B, 0, 0);
             cv.nrows = tempnn;
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
                     &cv, B_s, &B_hold);
@@ -4919,13 +4997,13 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
         /* Convert datatype, A */
         if( DENSE_DP == Aprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP64, OMC_FP16, A, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP64, OMNICAST_FP16, A, 0, 0);
             cv.nrows = tempmm;
             cv.scale = scale_A;
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
                     &cv, A_h, &A_hold);
         } else if( DENSE_SP == Aprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP32, OMC_FP16, A, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP32, OMNICAST_FP16, A, 0, 0);
             cv.nrows = tempmm;
             cv.scale = scale_A;
             A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
@@ -4937,13 +5015,13 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
 
         /* Convert datatype, B */
         if( DENSE_DP == Bprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP64, OMC_FP16, B, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP64, OMNICAST_FP16, B, 0, 0);
             cv.nrows = tempnn;
             cv.scale = scale_B;
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
                     &cv, B_h, &B_hold);
         } else if( DENSE_SP == Bprecision ) {
-            hicma_operand_conv_t cv = *HICMA_CONV(OMC_FP32, OMC_FP16, B, 0, 0);
+            hicma_operand_conv_t cv = *HICMA_CONV(OMNICAST_FP32, OMNICAST_FP16, B, 0, 0);
             cv.nrows = tempnn;
             cv.scale = scale_B;
             B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
@@ -5002,8 +5080,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
          * matmulDesc_scaled multiplies the product by the inverse scales.
          * Converted once per tile in the device's FP8 operand cache. */
         const float *A_scale = NULL, *B_scale = NULL;
-        hicma_operand_conv_t cvA = *HICMA_CONV((DENSE_DP == Aprecision) ? OMC_FP64 : OMC_FP32, OMC_FP8_E4M3, A, 0, 0);
-        hicma_operand_conv_t cvB = *HICMA_CONV((DENSE_DP == Bprecision) ? OMC_FP64 : OMC_FP32, OMC_FP8_E4M3, B, 0, 0);
+        hicma_operand_conv_t cvA = *HICMA_CONV((DENSE_DP == Aprecision) ? OMNICAST_FP64 : OMNICAST_FP32, OMNICAST_FP8_E4M3, A, 0, 0);
+        hicma_operand_conv_t cvB = *HICMA_CONV((DENSE_DP == Bprecision) ? OMNICAST_FP64 : OMNICAST_FP32, OMNICAST_FP8_E4M3, B, 0, 0);
         cvA.nrows = tempmm;
         cvB.nrows = tempnn;
         A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
@@ -5098,7 +5176,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         }
         if( DENSE_DP != new_decision ) {
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP64, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
             this_task->data._f_C.data_out->original->span =
                 (size_t)tempmm * (size_t)tempnn * sizeof(float);
             params_tlr->decisions[idx_C] = DENSE_SP;
@@ -5188,14 +5267,16 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_d;
         }
 
         /* Convert datatype, B */
         if( DENSE_SP == params_tlr->decisions[k*descA->lmt+n] || DENSE_HP == params_tlr->decisions[k*descA->lmt+n] || DENSE_FP8 == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             B_use = B_d;
         }
 
@@ -5227,14 +5308,16 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_s;
         }
 
         /* Convert datatype, B */
         if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             B_use = B_s;
         }
 
@@ -5267,22 +5350,26 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, A, descA->mb, OMC_FP16, A_h, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP16, A_h, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP16, A_h, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP16, A_h, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_h;
         }
 
         /* Convert datatype, B */
         if( DENSE_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             B_use = B_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             B_use = B_h;
         }
 
@@ -5304,7 +5391,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
         }
 
         /* tmp_mbr = trans(Av) * trans(B) */
@@ -5333,7 +5421,8 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
         }
     }
 
@@ -5421,14 +5510,16 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_d;
         }
 
         /* Convert datatype, B */
         if( LOW_RANK_SP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb,
+                    descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
             B_use = B_d;
         }
 
@@ -5491,14 +5582,16 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, A, descA->mb, OMC_FP32, A_s, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP32, A_s, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_s;
         }
 
         /* Convert datatype, B */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb,
+                    descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
             B_use = B_s;
         }
 
@@ -5566,11 +5659,13 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         /* Convert datatype, A */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, A, descA->mb, OMC_FP16, A_h, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, A, descA->mb, OMNICAST_FP16, A_h, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP16, A_h, descA->mb, descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP16, A_h, descA->mb,
+                    descA->mb, Arank * 2, NULL, cuda_stream->cuda_stream) );
             A_use = A_h;
         }
 
@@ -5580,11 +5675,13 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
          * where an FP16 tile gets a low-rank x low-rank update) */
         if( LOW_RANK_DP == params_tlr->decisions[k*descA->lmt+n] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
             B_use = B_h;
         } else {
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, Brank * 2, NULL, cuda_stream->cuda_stream) );
             B_use = B_h;
         }
 
@@ -5608,7 +5705,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
         }
 
         /* tmp_rr = trans(Av) * Bv */
@@ -5670,7 +5768,8 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
             /* Convert datatype */
             hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
         }
     }
 

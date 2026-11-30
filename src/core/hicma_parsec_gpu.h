@@ -209,7 +209,7 @@ void gpu_temporay_buffer_fini( hicma_parsec_data_t *data, int kind_of_cholesky )
 void hicma_parsec_find_cuda_devices( int **dev_index, int *nb);
 
 /* ============================================================================
- * GPU datatype conversions: OmniCast (omc_gpu_* in omnicast/omnicast.h),
+ * GPU datatype conversions: OmniCast (omnicast_gpu_* in omnicast/omnicast.h),
  * through the helpers of hicma_parsec_datatype_convert.h
  * ============================================================================ */
 

@@ -38,11 +38,7 @@ parsec_shpotrf_New( parsec_context_t *parsec,
     int rank = params->rank;
     int uplo = params->uplo;
 
-    /* The matrix: dcAd when it is dense and contiguous, dcA otherwise */
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
 
     if( uplo != PlasmaLower ) {
         dplasma_error("parsec_shpotrf_New", "only PlasmaLower is supported");

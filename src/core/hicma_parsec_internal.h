@@ -206,7 +206,7 @@ static inline const char *hicma_cusolver_status_string(cusolverStatus_t s)
  *  of a GPU kernel fails. The kernels enqueue their work and return, so a
  *  failed call leaves a tile without its update and the factor wrong; a
  *  failure means a wrong argument, a broken handle or a dead GPU context,
- *  not a condition to recover from (as HICMA_OMC for OmniCast). */
+ *  not a condition to recover from (as HICMA_OMNICAST for OmniCast). */
 #define HICMA_CUBLAS(call) do {                                                    \
         cublasStatus_t hicma_cublas_status_ = (call);                              \
         if( CUBLAS_STATUS_SUCCESS != hicma_cublas_status_ ) {                      \
@@ -909,6 +909,10 @@ typedef struct hicma_parsec_params_s {
     int info;                    /**< Return status information */
     int *info_gpu;               /**< GPU return status information */
     int info_gpu_pinned;         /**< info_gpu was allocated with cudaMallocHost/hipHostMalloc */
+    int dense_contiguous;        /**< 1: the matrix is in dcAd, one contiguous allocation of full
+                                      tiles (every tile dense: band_size_dense >= NT, no --auto_band,
+                                      no --adaptive_memory); 0: in dcA. Set by hicma_parsec_data_init;
+                                      read through hicma_parsec_matrix_A() */
     int dcAd_host_registered;    /**< dcAd.mat was pinned with cudaHostRegister */
 
     /* ========================================================================
@@ -1096,20 +1100,23 @@ typedef struct parsec_potrf_stream_workspace_s {
 } parsec_potrf_stream_workspace_t;
 
 /**
- * @brief GPU workspace for POTRF operations
+ * The GEMM operand caches of a GPU (see hicma_operand_cache_t), one per size of
+ * the tiles they hold, so that every slot of a cache has the same size
  */
-/** Operand caches of a GPU, by what a cached tile holds */
 enum {
-    HICMA_OPC_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
-    HICMA_OPC_2B,       /**< FP16 and BF16 tiles */
-    HICMA_OPC_4B,       /**< FP32 tiles */
-    HICMA_OPC_NUM
+    HICMA_OPERAND_CACHE_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
+    HICMA_OPERAND_CACHE_16BIT,    /**< FP16 and BF16 tiles */
+    HICMA_OPERAND_CACHE_32BIT,    /**< FP32 tiles */
+    HICMA_OPERAND_CACHE_COUNT     /**< Number of operand caches per GPU */
 };
 
+/**
+ * @brief GPU workspace for POTRF operations
+ */
 typedef struct parsec_potrf_gpu_workspace_s {
     parsec_potrf_stream_workspace_t *stream_workspace;  /**< Stream workspace */
     parsec_device_cuda_module_t *cuda_device;           /**< CUDA device module */
-    struct hicma_operand_cache_s *operand_cache[HICMA_OPC_NUM];  /**< NULL when off */
+    struct hicma_operand_cache_s *operand_cache[HICMA_OPERAND_CACHE_COUNT];  /**< NULL when off */
 } parsec_potrf_gpu_workspace_t;
 
 /**
@@ -1133,8 +1140,8 @@ typedef struct hicma_operand_cache_slot_s {
     const void *desc;      /**< Matrix of the cached tile */
     size_t tile;           /**< Tile index, hicma_tile_idx(m, k) */
     int epoch;             /**< operand_cache_epoch of the conversion */
-    int src_type;          /**< omc_dtype_t the tile was converted from */
-    int dst_type;          /**< omc_dtype_t it was converted to */
+    int src_type;          /**< omnicast_dtype_t the tile was converted from */
+    int dst_type;          /**< omnicast_dtype_t it was converted to */
     int sr;                /**< Stochastic rounding */
     float scale;           /**< Host scale of the conversion (1: none) */
     int valid;             /**< Holds a converted tile */
@@ -1213,6 +1220,21 @@ typedef struct hicma_parsec_data_s {
     parsec_potrf_workspace_t *ws_gpu;        /**< GPU workspace */
 #endif
 } hicma_parsec_data_t;
+
+/**
+ * @brief The descriptor of the matrix A that the generation, the conversions,
+ * the factorization and the checks work on
+ *
+ * data->dcAd (one contiguous allocation of full tiles) when every tile is
+ * dense and stays dense, data->dcA (band and off-band, able to hold low-rank
+ * tiles) otherwise; hicma_parsec_data_init decides (params->dense_contiguous).
+ */
+static inline parsec_tiled_matrix_t *hicma_parsec_matrix_A(hicma_parsec_data_t *data,
+                                                           const hicma_parsec_params_t *params)
+{
+    return params->dense_contiguous ? (parsec_tiled_matrix_t *)&data->dcAd
+                                    : (parsec_tiled_matrix_t *)&data->dcA;
+}
 
 /* ============================================================================
  * Supporting data structures

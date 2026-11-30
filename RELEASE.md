@@ -19,7 +19,7 @@ and the genomics (kernel ridge regression) applications.
   installed package is usable, and the Cholesky wrappers share one
   implementation. The full list is in
   `CHANGELOG.md`; the review that led to it is in `docs/code-review.md`.
-- Every data-type conversion goes through OmniCast 2.1.1 (new submodule
+- Every data-type conversion goes through OmniCast 2.2.0 (new submodule
   `omnicast/`): one library for FP64, FP32, FP16, BF16, FP8 and integers on
   the CPU, CUDA and HIP, with the same results as before. Each GPU keeps the
   converted GEMM operands of a factorization for reuse (`--operand_cache`,
@@ -106,7 +106,10 @@ before/after timing comparisons. The last rounds built the release
 candidate from a fresh clone, with the submodules as GitHub serves them:
 CTest passed on two CPU-only nodes (Broadwell, Zen 4), an A100, an H100, a
 V100 and a Radeon VII, and again on Broadwell, the A100 and the Radeon VII
-with OmniCast 2.1.1 (chapters 3 and 12 of the report).
+with OmniCast 2.1.1 (chapters 3 and 12 of the report). After the review,
+with OmniCast 2.2.0, CTest passed again on a Skylake-SP CPU, the A100 and two
+Radeon VIIs, and the validation matrices gave the same residuals and GEMM
+counts as before (chapter 3).
 
 ### Upgrading from 0.1.0
 
@@ -199,11 +202,11 @@ with OmniCast 2.1.1 (chapters 3 and 12 of the report).
   directly. `Number_of_Datatype_Conversions` of kind-1 runs is larger: the
   conversions of its low-rank GEMMs were not counted.
 
-- New submodule `omnicast/` (OmniCast 2.1.1,
+- New submodule `omnicast/` (OmniCast 2.2.0,
   https://github.com/QingleiCao/OmniCast): after pulling, run
   `git submodule update --init --recursive`. An install adds
-  `include/omnicast/omnicast.h` and the OmniCast library, which a static
-  `libhicma_parsec` links against.
+  `include/omnicast/omnicast.h`, `include/omnicast/omnicast_compat.h` and
+  the OmniCast library, which a static `libhicma_parsec` links against.
 - FP64 -> FP8 (CUDA) and FP64 -> FP16 (HIP) are rounded once instead of
   through FP32, so single elements can differ from 0.1.0 in rare ties (no
   test result changed). Float -> integer conversions saturate and map NaN

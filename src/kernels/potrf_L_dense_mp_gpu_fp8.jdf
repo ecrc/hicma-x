@@ -363,7 +363,8 @@ BODY [type=CUDA]
     /* GPU-accelerated precision conversion from double to single precision */
     if( params_tlr->decisions_send[k*params_tlr->NT+k] != DENSE_DP ) {
         hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-        HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, T0, descA->mb, OMC_FP32, T, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+        HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, T0, descA->mb, OMNICAST_FP32, T, descA->mb, descA->mb,
+                descA->nb, NULL, cuda_stream->cuda_stream) );
         this_task->data._f_T.data_out->original->span = descA->mb * descA->nb * sizeof(float);
         /* Remote TRSMs read the host copy of this NEW buffer */
         HICMA_PARSEC_GPU_PUSHOUT(gpu_task, "T");
@@ -378,7 +379,8 @@ BODY [type=HIP]
     /* HIP-accelerated precision conversion from double to single precision */
     if( params_tlr->decisions_send[k*params_tlr->NT+k] != DENSE_DP ) {
         hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-        HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, T0, descA->mb, OMC_FP32, T, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+        HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, T0, descA->mb, OMNICAST_FP32, T, descA->mb, descA->mb,
+                descA->nb, NULL, cuda_stream->cuda_stream) );
         this_task->data._f_T.data_out->original->span = descA->mb * descA->nb * sizeof(float);
         /* Remote TRSMs read the host copy of this NEW buffer */
         HICMA_PARSEC_GPU_PUSHOUT(gpu_task, "T");
@@ -392,7 +394,8 @@ BODY
     /* CPU-based precision conversion from double to single precision */
     if( params_tlr->decisions_send[k*params_tlr->NT+k] != DENSE_DP ) {
         hicma_parsec_count_datatype_conversion(params_tlr, es->th_id);
-        HICMA_OMC( omc_convert_2d(OMC_FP64, T0, descA->mb, OMC_FP32, T, descA->mb, descA->mb, descA->nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, T0, descA->mb, OMNICAST_FP32, T, descA->mb, descA->mb,
+                descA->nb, NULL) );
         this_task->data._f_T.data_out->original->span = descA->mb * descA->nb * sizeof(float);
     }
 }
@@ -656,14 +659,17 @@ BODY [type=CUDA]
         /* GPU-accelerated precision conversion */
         if( DENSE_SP == params_tlr->decisions_send[k*params_tlr->NT+m] && DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, C0, descA->mb, OMC_FP32, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, C0, descA->mb, OMNICAST_FP32, C, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
         } else if( DENSE_HP == params_tlr->decisions_send[k*params_tlr->NT+m] ) {
             if( DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m] ) {
                 hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, C0, descA->mb, OMC_FP16, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, C0, descA->mb, OMNICAST_FP16, C, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             } else {
                 hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, C0, descA->mb, OMC_FP16, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, C0, descA->mb, OMNICAST_FP16, C, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             }
         } else if( DENSE_FP8 == params_tlr->decisions_send[k*params_tlr->NT+m] ) {
 #if HAVE_FP8
@@ -672,7 +678,7 @@ BODY [type=CUDA]
             int tempmm = (m == descA->mt-1) ? descA->m - m*descA->mb : descA->mb;
             int fp8_ld = hicma_fp8_ld(descA->mb);
             hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-            hicma_parsec_fp8_operand_GPU( (DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m]) ? OMC_FP64 : OMC_FP32,
+            hicma_parsec_fp8_operand_GPU( (DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m]) ? OMNICAST_FP64 : OMNICAST_FP32,
                     tempmm, descA->nb, C0, descA->mb, C, fp8_ld, fp8_ld, fp8_ld,
                     hicma_fp8_tile_scale(C, descA->mb), params_tlr->fp8_scaling, cuda_stream->cuda_stream );
 #endif
@@ -712,14 +718,17 @@ BODY [type=HIP]
         /* HIP-accelerated precision conversion */
         if( DENSE_SP == params_tlr->decisions_send[k*params_tlr->NT+m] && DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m] ) {
             hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, C0, descA->mb, OMC_FP32, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, C0, descA->mb, OMNICAST_FP32, C, descA->mb,
+                    descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
         } else if( DENSE_HP == params_tlr->decisions_send[k*params_tlr->NT+m] ) {
             if( DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m] ) {
                 hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, C0, descA->mb, OMC_FP16, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, C0, descA->mb, OMNICAST_FP16, C, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             } else {
                 hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-                HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, C0, descA->mb, OMC_FP16, C, descA->mb, descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
+                HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, C0, descA->mb, OMNICAST_FP16, C, descA->mb,
+                        descA->mb, descA->nb, NULL, cuda_stream->cuda_stream) );
             }
         } else if( DENSE_FP8 == params_tlr->decisions_send[k*params_tlr->NT+m] ) {
 #if HAVE_FP8
@@ -728,7 +737,7 @@ BODY [type=HIP]
             int tempmm = (m == descA->mt-1) ? descA->m - m*descA->mb : descA->mb;
             int fp8_ld = hicma_fp8_ld(descA->mb);
             hicma_parsec_count_datatype_conversion(params_tlr, hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream));
-            hicma_parsec_fp8_operand_GPU( (DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m]) ? OMC_FP64 : OMC_FP32,
+            hicma_parsec_fp8_operand_GPU( (DENSE_DP == params_tlr->decisions[k*params_tlr->NT+m]) ? OMNICAST_FP64 : OMNICAST_FP32,
                     tempmm, descA->nb, C0, descA->mb, C, fp8_ld, fp8_ld, fp8_ld,
                     hicma_fp8_tile_scale(C, descA->mb), params_tlr->fp8_scaling, cuda_stream->cuda_stream );
 #endif

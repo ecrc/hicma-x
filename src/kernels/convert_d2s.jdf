@@ -79,7 +79,8 @@ BODY
                 convert_datatype_adaptive_unary_CPU(A, descA->mb, descA->nb, descA->mb, DENSE_SP, 0, params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n), &this_task->data._f_A.data_out->original->span);
             } else {
                 // In-place conversion (unary operation)
-                HICMA_OMC( omc_convert_inplace(OMC_FP64, OMC_FP32, A, (size_t)(descA->mb) * (size), NULL) );
+                HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP64, OMNICAST_FP32, A, (size_t)(descA->mb) * (size),
+                        NULL) );
             }
 
         } else {
@@ -101,9 +102,12 @@ BODY
             
             // Convert from double to single precision
             if( params_tlr->enable_stochastic_rounding ) {
-                HICMA_OMC( omc_convert_2d(OMC_FP64, this_task->data._f_A.data_out->device_private, descA->mb, OMC_FP32, new_memory, descA->mb, descA->mb, descA->nb, HICMA_OMC_SR(1, hicma_parsec_sr_seed(m, n))) );
+                HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, this_task->data._f_A.data_out->device_private,
+                        descA->mb, OMNICAST_FP32, new_memory, descA->mb, descA->mb, descA->nb,
+                        HICMA_OMNICAST_SR(1, hicma_parsec_sr_seed(m, n))) );
             } else {
-                HICMA_OMC( omc_convert(OMC_FP64, this_task->data._f_A.data_out->device_private, OMC_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
+                HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, this_task->data._f_A.data_out->device_private,
+                        OMNICAST_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
             }
 
             // Free previous double precision memory and attach new single precision memory
@@ -129,7 +133,8 @@ BODY
         {
             // Allocate new memory and convert low-rank tile to single precision
             float *new_memory = malloc( descA->mb * size * sizeof(float) );
-            HICMA_OMC( omc_convert(OMC_FP64, this_task->data._f_A.data_out->device_private, OMC_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, this_task->data._f_A.data_out->device_private,
+                    OMNICAST_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
 
             // Free previous memory and re-attach new memory
             free( this_task->data._f_A.data_out->device_private );
@@ -155,10 +160,7 @@ hicma_parsec_convert_d2s_New(parsec_context_t *parsec,
         VERBOSE_PRINT(params_tlr->rank, params_tlr->verbose, (YEL"Convert DP to SP and reallocate in SP\n"RESET));
     }
 
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params_tlr->band_size_dense >= params_tlr->NT && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
 
     parsec_taskpool_t* convert_d2s_taskpool;

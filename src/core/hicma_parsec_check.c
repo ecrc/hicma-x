@@ -416,10 +416,7 @@ int hicma_parsec_check_compression( parsec_context_t *parsec,
 
     /* Uncompress the approximate matrix dcA into dcA0
      * This reconstructs the full matrix from its compressed representation */
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
     parsec_tiled_matrix_t *A0 = (parsec_tiled_matrix_t *)&data->dcA0;
     hicma_parsec_matrix_uncompress(parsec, uplo, A0, A, Ar, analysis,
@@ -566,10 +563,7 @@ int hicma_parsec_check_dpotrf( parsec_context_t *parsec,
 
     /* Check equality of two matrices coming from dense and low rank Cholesky
      * Uncompress the approximate matrix into dcA1 for comparison */
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
     parsec_tiled_matrix_t *A1 = (parsec_tiled_matrix_t *)&data->dcA1;
     hicma_parsec_matrix_uncompress(parsec, uplo, A1, A, Ar, analysis,

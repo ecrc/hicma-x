@@ -302,6 +302,9 @@ set(OMNICAST_BUILD_BENCHMARKS OFF CACHE BOOL "Build the OmniCast benchmarks")
 set(OMNICAST_TEST_LABELS hicma)
 add_subdirectory(omnicast)
 message(STATUS "OmniCast configured from submodule (GPU backend ${OMNICAST_GPU_BACKEND})")
+# HiCMA-X uses OmniCast's omnicast_ names only: the omc_ names of OmniCast 2.0
+# and 2.1 (omnicast_compat.h) are hidden from everything built after this point
+add_compile_definitions(OMNICAST_NO_COMPAT)
 
 # Configure HCORE from submodule
 # HCORE is now built as part of the project via submodule
@@ -553,7 +556,8 @@ install(FILES
 
 # OmniCast: its header is included by hicma_parsec_datatype_convert.h; the
 # static library is part of the link interface of a static libhicma_parsec
-install(FILES omnicast/include/omnicast/omnicast.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/omnicast)
+install(FILES omnicast/include/omnicast/omnicast.h omnicast/include/omnicast/omnicast_compat.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/omnicast)
 install(TARGETS omnicast
     EXPORT HICMAParsecTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

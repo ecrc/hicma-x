@@ -265,10 +265,11 @@ BODY
         if( print_more ) fprintf(stderr, "potrf_convert CPU %d\n", k);
 #if OWN_CONVERTOR
         /* Use custom binary converter for better performance */
-        HICMA_OMC( omc_convert(OMC_FP64, T0, OMC_FP32, T, (size_t)(descA->mb) * (descA->nb), NULL) );
+        HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, T0, OMNICAST_FP32, T, (size_t)(descA->mb) * (descA->nb), NULL));
 #else
         /* Use LAPACK converter for standard compatibility */
-        HICMA_OMC( omc_convert_2d(OMC_FP64, T0, descA->mb, OMC_FP32, T, descA->mb, descA->mb, descA->nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, T0, descA->mb, OMNICAST_FP32, T, descA->mb, descA->mb,
+                descA->nb, NULL) );
 #endif
     }
 }
@@ -358,9 +359,11 @@ BODY
             /* Convert diagonal block from double to single precision */
             float *T_s = (float *)parsec_private_memory_pop(p_work_single); 
 #if OWN_CONVERTOR
-            HICMA_OMC( omc_convert(OMC_FP64, T, OMC_FP32, T_s, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, T, OMNICAST_FP32, T_s, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
 #else
-            HICMA_OMC( omc_convert_2d(OMC_FP64, T, descA->mb, OMC_FP32, T_s, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, T, descA->mb, OMNICAST_FP32, T_s, descA->mb, descA->mb,
+                    descA->nb, NULL) );
 #endif
 
             /* Perform triangular solve in single precision */
@@ -409,9 +412,10 @@ BODY
         if( print_more ) printf("trsm_convert CPU %d %d\n", m, k);
         /* Convert datatype */
 #if OWN_CONVERTOR
-        HICMA_OMC( omc_convert(OMC_FP64, C0, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL) );
+        HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, C0, OMNICAST_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL));
 #else
-        HICMA_OMC( omc_convert_2d(OMC_FP64, C0, descA->mb, OMC_FP32, C, descA->mb, descA->mb, descA->nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, C0, descA->mb, OMNICAST_FP32, C, descA->mb, descA->mb,
+                descA->nb, NULL) );
 #endif
     }
 }
@@ -476,9 +480,11 @@ BODY
         /* Far-off-diagonal: Convert single to double precision for accuracy */
         double *A_d = (double *)parsec_private_memory_pop(p_work_double); 
 #if OWN_CONVERTOR
-        HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP64, A_d, (size_t)(descA->mb) * (descA->nb), NULL) );
+        HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP64, A_d, (size_t)(descA->mb) * (descA->nb),
+                NULL) );
 #else
-        HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+        HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                descA->nb, NULL) );
 #endif
 
         /* Perform symmetric rank-k update in double precision */
@@ -601,12 +607,14 @@ BODY [type=CUDA]
     if( m-n < params_tlr->band_size_dense_dp ) {
         if( m-k >= params_tlr->band_size_dense_dp ) {
             /* Convert datatype */
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb,
+                    descA->mb, descA->nb, NULL, parsec_body.stream) );
         }
 
         if( n-k >= params_tlr->band_size_dense_dp ) {
             /* Convert datatype */
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb,
+                    descA->mb, descA->nb, NULL, parsec_body.stream) );
         }
 
         HICMA_CUBLAS( cublasDgemm( handle, CUBLAS_OP_N, CUBLAS_OP_T,
@@ -618,7 +626,8 @@ BODY [type=CUDA]
     } else if( m-n < params_tlr->band_size_dense_sp ) {
         if( n-k < params_tlr->band_size_dense_dp && SENDER_CONVERT != params_tlr->datatype_convert ) {
             /* Convert datatype */
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb,
+                    descA->mb, descA->nb, NULL, parsec_body.stream) );
         }
 
         HICMA_CUBLAS( cublasSgemm( handle, CUBLAS_OP_N, CUBLAS_OP_T,
@@ -629,16 +638,19 @@ BODY [type=CUDA]
 
     } else {
         /* Convert A from double to half */
-        HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, A, descA->mb, OMC_FP16, A_h, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+        HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP16, A_h, descA->mb, descA->mb,
+                descA->nb, NULL, parsec_body.stream) );
 
         /* Convert B from double to half */
         if( n-k < params_tlr->band_size_dense_dp && SENDER_CONVERT != params_tlr->datatype_convert ) {
             /* Convert datatype */
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP64, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, descA->nb, NULL, parsec_body.stream) );
 
         } else {
             /* Convert datatype */
-            HICMA_OMC( omc_gpu_convert_2d(OMC_FP32, B, descA->mb, OMC_FP16, B_h, descA->mb, descA->mb, descA->nb, NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP16, B_h, descA->mb,
+                    descA->mb, descA->nb, NULL, parsec_body.stream) );
         }
 
         /* FP16 GEMM variant, 0x8 or 0x10 here (hicma_parsec_init): 0x10 keeps
@@ -650,7 +662,8 @@ BODY [type=CUDA]
         if( 0 == k && c16 ) {
             /* Convert datatype */
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP32, OMC_FP16, C, (size_t)(descA->mb) * (descA->nb), NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP32, OMNICAST_FP16, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, parsec_body.stream) );
         }
 
         /* HGEMM; with FP16 compute cuBLAS reads alpha and beta as half
@@ -667,7 +680,8 @@ BODY [type=CUDA]
         if( n-1 == k && c16 ) {
             /* Convert datatype */
             /* in place, single pass */
-            HICMA_OMC( omc_gpu_convert_inplace(OMC_FP16, OMC_FP32, C, (size_t)(descA->mb) * (descA->nb), NULL, parsec_body.stream) );
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, parsec_body.stream) );
         }
     }
 #endif
@@ -686,18 +700,22 @@ BODY
         if( m-k >= params_tlr->band_size_dense_dp ) {
             A_d = (double *)parsec_private_memory_pop(p_work_double); 
 #if OWN_CONVERTOR
-            HICMA_OMC( omc_convert(OMC_FP32, A, OMC_FP64, A_d, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, A, OMNICAST_FP64, A_d, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
 #else
-            HICMA_OMC( omc_convert_2d(OMC_FP32, A, descA->mb, OMC_FP64, A_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A, descA->mb, OMNICAST_FP64, A_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
 #endif
         }
 
         if( n-k >= params_tlr->band_size_dense_dp ) {
             B_d = (double *)parsec_private_memory_pop(p_work_double);
 #if OWN_CONVERTOR
-            HICMA_OMC( omc_convert(OMC_FP32, B, OMC_FP64, B_d, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, B, OMNICAST_FP64, B_d, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
 #else
-            HICMA_OMC( omc_convert_2d(OMC_FP32, B, descA->mb, OMC_FP64, B_d, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, B, descA->mb, OMNICAST_FP64, B_d, descA->mb, descA->mb,
+                    descA->nb, NULL) );
 #endif
         }
 
@@ -714,9 +732,11 @@ BODY
         if( n-k < params_tlr->band_size_dense_dp && SENDER_CONVERT != params_tlr->datatype_convert ) {
             B_s = (float *)parsec_private_memory_pop(p_work_single); 
 #if OWN_CONVERTOR
-            HICMA_OMC( omc_convert(OMC_FP64, B, OMC_FP32, B_s, (size_t)(descA->mb) * (descA->nb), NULL) );
+            HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, B, OMNICAST_FP32, B_s, (size_t)(descA->mb) * (descA->nb),
+                    NULL) );
 #else
-            HICMA_OMC( omc_convert_2d(OMC_FP64, B, descA->mb, OMC_FP32, B_s, descA->mb, descA->mb, descA->nb, NULL) );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP64, B, descA->mb, OMNICAST_FP32, B_s, descA->mb, descA->mb,
+                    descA->nb, NULL) );
 #endif
         }
 

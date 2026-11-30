@@ -34,6 +34,33 @@ HiCMA-X, formerly HiCMA-PaRSEC, i.e., Hierarchical Computations on Manycore Arch
 - **Multi-GPU Systems**: Scalable GPU acceleration across multiple devices
 - **Extreme Scale**: Optimized for exascale computing applications
 
+### Data-type conversions and operand caches
+- **OmniCast**: every conversion between FP64, FP32, FP16, BF16, FP8 and
+  integers, on the CPU and on CUDA and HIP GPUs, goes through the OmniCast
+  library (submodule `omnicast/`, names `omnicast_*` / `OMNICAST_*`). HiCMA-X
+  checks each call with `HICMA_OMNICAST()`, which stops the run with the
+  failed call and its error.
+- **GPU operand cache** (`--operand_cache`, on by default). In the
+  mixed-precision Cholesky a panel tile is sent once, in the highest precision
+  any of its consumers needs (usually FP64), and each lower-precision GEMM
+  reads it in its own precision. Before 0.2.0 every such GEMM converted both
+  of its operands again, so a tile was converted up to NT-1 times. Each GPU
+  now keeps the converted copies, one cache per element size (FP8, 16-bit,
+  32-bit): a tile is converted once per GPU and precision, and the other GEMMs
+  on that GPU reuse it. A panel tile no longer changes after its TRSM and its
+  conversion depends only on the tile, so results are bit-identical. The
+  caches take GPU memory only when a conversion happens (by default up to
+  2*NT tiles and 5 % of the memory PaRSEC manages, per cache); when full, the
+  least recently used tile is converted again. H100, N = 45056: 1.07-1.08x
+  for FP8-heavy factorizations.
+- **Host operand cache** (same option). The CPU GEMMs of kind 10 (runtime
+  precision decisions, processes without GPUs) keep the FP32 copy of each
+  FP64 panel tile until the last GEMM of the process that reads it, instead
+  of converting it per GEMM: 1.13-1.16x, identical factors.
+- `--operand_cache 0` turns both off (one conversion per GEMM, as before);
+  `--operand_cache N` caps them at N tiles. Chapters 7 and 10 of
+  `docs/hicma-x-0.2.0-report.pdf` have the design and the measurements.
+
 ### Application Domains
 - **Climate Emulator**: Exascale climate emulator with spherical harmonic transforms
 - **Geospatial Modeling**: Spatial statistics and environmental applications

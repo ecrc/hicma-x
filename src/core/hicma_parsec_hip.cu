@@ -217,36 +217,6 @@ void hicma_parsec_hamming_get_id_matrix_GPU(int nrows, int ncols, int8_t *aout, 
 }
 /****************************************************************************************************/
 
-/**
- * @brief HIP kernel for Hamming distance matrix merging
- * 
- * Merges two Hamming distance matrices by adding corresponding elements.
- * Each thread processes one matrix element, adding the transposed input matrix
- * to the output matrix. This operation is used to combine partial Hamming
- * distance computations or to accumulate distances from multiple binary conversions.
- * 
- * @param nrows Number of rows in the matrices
- * @param ncols Number of columns in the matrices
- * @param aout Output matrix (int) - accumulates the merged result
- * @param ain Input matrix (int) - values to add (transposed)
- * @param lda Leading dimension of both matrices
- */
-__global__ void hamming_merge_kernel(int nrows, int ncols, int *aout, int *ain, int lda) {
-    const int tx = hipThreadIdx_x;
-    const int ty = hipThreadIdx_y;
-    const int idx = hipBlockIdx_x * hipBlockDim_x + tx;
-    const int idy = hipBlockIdx_y * hipBlockDim_y + ty;
-
-    // Check bounds to ensure thread processes valid matrix element
-    if (idx >= nrows || idy >= ncols) {
-        return;
-    }
-    
-    // Add transposed input matrix to output matrix
-    // This accumulates Hamming distances from different binary conversions
-    aout[idy * lda + idx] += ain[idx * lda + idy];
-}
-
 /****************************************************************************************************/
 
 
