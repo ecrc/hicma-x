@@ -3,7 +3,7 @@
 # 10.0), where --mx_format runs. Run from the root of the repository.
 #
 # Needs: gcc >= 11 with gfortran, an MPI, CMake, Ninja, git and a CUDA toolkit
-# that knows sm_100a (12.8 or newer; tested with 13.1). The nodes this was
+# with the block-scaled GEMMs of cuBLASLt (12.9 or newer; tested with 13.1). The nodes this was
 # written on have no BLAS/LAPACKE, so a sequential OpenBLAS is built into
 # $DEPS.
 #

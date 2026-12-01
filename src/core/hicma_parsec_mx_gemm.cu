@@ -97,7 +97,10 @@ static mx_lt_plan *mx_lt_plan_get( hicma_mx_gemm_t *plan, int m, int n, int ldk,
                 && p->own[0] == plan->own[0] && p->own[1] == plan->own[1] ) return p;
     }
     mx_lt_plan *p;
-    if( plan->nb_plans < MX_LT_PLANS ) {
+    /* A plan that fails to build gives its slot back only when the slot was
+     * appended; a slot taken from another plan stays in the list, empty */
+    const int appended = plan->nb_plans < MX_LT_PLANS;
+    if( appended ) {
         p = &plan->plans[plan->nb_plans++];
     } else {
         p = &plan->plans[plan->next_plan];
@@ -110,7 +113,7 @@ static mx_lt_plan *mx_lt_plan_get( hicma_mx_gemm_t *plan, int m, int n, int ldk,
     (void)m; (void)n; (void)ldk; (void)ldc;
     fprintf(stderr, "MX GEMM: this cuBLASLt (%d.%d) has no block-scaled GEMM; it needs CUDA 12.9 or newer\n",
             CUBLAS_VER_MAJOR, CUBLAS_VER_MINOR);
-    plan->nb_plans--;
+    if( appended ) plan->nb_plans--;
     return NULL;
 #else
     /* C = A * B^T. An operand in the layout of its tile (rows x ldk) is taken
@@ -151,7 +154,7 @@ static mx_lt_plan *mx_lt_plan_get( hicma_mx_gemm_t *plan, int m, int n, int ldk,
         fprintf(stderr, "MX GEMM: cuBLASLt has no block-scaled %s algorithm for %d x %d x %d on this device\n",
                 hicma_mx_formats[plan->format].name, m, n, ldk);
         mx_lt_plan_destroy(p);
-        plan->nb_plans--;
+        if( appended ) plan->nb_plans--;
         return NULL;
     }
     p->m = m; p->n = n; p->ldk = ldk; p->ldc = ldc;
@@ -164,10 +167,11 @@ extern "C" {
 
 int hicma_mx_gemm_supported( int format, int cc_major, int cc_minor )
 {
-    (void)cc_minor;
-    /* Block-scaled tensor cores: the datacenter Blackwell family (sm_100).
-     * The kernels have not been run on another one. */
-    return MX_LT_BLOCK_SCALED && (HICMA_MX_FP8_E4M3 == format || HICMA_MX_NVFP4 == format) && 10 == cc_major;
+    /* Block-scaled tensor cores: compute capability 10.0 (sm_100), the one
+     * the kernels were built for and run on. Another 10.x device is refused
+     * at start-up: the encode kernels have no image for it. */
+    return MX_LT_BLOCK_SCALED && (HICMA_MX_FP8_E4M3 == format || HICMA_MX_NVFP4 == format)
+        && 10 == cc_major && 0 == cc_minor;
 }
 
 void hicma_mx_gemm_destroy( hicma_mx_gemm_t *plan )
