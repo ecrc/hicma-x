@@ -367,9 +367,10 @@ void hicma_parsec_decisions_send_analysis( hicma_parsec_params_t *params ) {
                 /* Set to HP by default */
                 params->decisions_send[n*NT+m] = DENSE_HP;
 #if HAVE_FP8
-                /* With --mx_format the FP8 tier has no send format: its
-                 * operands are encoded in the GEMM */
-                if( params->fp8_send ) {
+                /* A tile that only GEMMs of the FP8 tier read. With --mx_format
+                 * that tier has no send format of its own (its operands are
+                 * encoded in the GEMM): see below */
+                if( params->fp8_send || params->mx_native ) {
                     params->decisions_send[n*NT+m] = DENSE_FP8;
                 }
 #endif
@@ -398,6 +399,14 @@ void hicma_parsec_decisions_send_analysis( hicma_parsec_params_t *params ) {
                 }
 
                 done_check_this_tile:
+#if HAVE_FP8
+                    /* Sent in FP32, not in FP16: FP16 has no scale, and would
+                     * flush the entries below its range (6e-8) before the block
+                     * scales of the GEMM see them */
+                    if( params->mx_native && DENSE_FP8 == params->decisions_send[n*NT+m] ) {
+                        params->decisions_send[n*NT+m] = DENSE_SP;
+                    }
+#endif
                     ;
             }
         }
