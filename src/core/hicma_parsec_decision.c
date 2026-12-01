@@ -75,15 +75,9 @@ int hicma_parsec_decision_init( hicma_parsec_params_t *params )
 {
     for(int i = 0; i < params->NT; i++) {
         for(int j = 0; j <= i; j++) {
-            /* decisions_gemm_gpu: the GEMM variant of each precision
-             * (--tensor_gemm, checked in hicma_parsec_init) */
-            params->decisions_gemm_gpu[j*params->NT+i] |= MASK_FP64
-                | ((params->tensor_gemm & MASK_TF32)? MASK_TF32: MASK_FP32) | HICMA_FP16_GEMM(params);
-
             /* decisions */
             if( i-j < params->band_size_dense_dp ) {
                 params->decisions[j*params->NT+i] = DENSE_DP;
-                params->decisions_gemm_gpu[j*params->NT+i] |= MASK_FP64; 
             } else if( i-j < params->band_size_dense_sp ) {
                 params->decisions[j*params->NT+i] = DENSE_SP;
             } else if( i-j < params->band_size_dense_hp ) {
@@ -574,7 +568,6 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
 
     // Determine precision decisions based on tile norm relative to global norm and tolerance
     // Each decision checks if the normalized tile norm is below the precision-specific threshold
-    bool decision_hp_gpu = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_HP_GPU;
     bool decision_hp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / HICMA_EPS_HP(params_tlr);
     bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_SP;
     bool decision_fp8 = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_FP8;
@@ -582,7 +575,6 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
     /* No FP16 or FP8 without a GPU (unless the CPU has FP16): same rule as
      * decision_make_comp */
     if( params_tlr->gpus < 1 ) {
-        decision_hp_gpu = false;
         decision_fp8 = false;
     }
     if( params_tlr->gpus < 1 && !HAVE_HP_CPU ) {
@@ -637,33 +629,4 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
             *new_decision = LOW_RANK_DP;
         }
     }
-
-    // GPU precision decisions for dense tiles only
-    if( params_tlr->gpus > 0 && IS_DENSE(m, n) ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-        // CUDA-specific GPU precision selection
-        if( decision_hp_gpu && ENABLE_TF16_A16_B16_C16_OP16 ) {
-            params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] = MASK_TF16_A16_B16_C16_OP16;
-            //printf("%d %d : %g %g\n", m, n, params_tlr->norm_tile[n*params_tlr->NT+m], params_tlr->norm_global);
-        } else if( decision_hp ) {
-#elif defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        // HIP-specific GPU precision selection
-        if( decision_hp ) {
-#else
-        // No GPU support
-        if( 0 ) {
-#endif
-            params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] = HICMA_FP16_GEMM(params_tlr);
-        } else if( decision_sp ) {
-            params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] = (params_tlr->tensor_gemm & MASK_TF32)? MASK_TF32: MASK_FP32;
-        } else {
-            // Fall back to highest precision based on build configuration
-#if GENOMICS
-            params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] = MASK_FP32;
-#else
-            params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] = MASK_FP64;
-#endif
-        }
-    }
-
 }

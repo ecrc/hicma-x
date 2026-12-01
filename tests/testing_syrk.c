@@ -190,7 +190,8 @@ void hicma_parsec_syrk_performance(int argc, char **argv,
     free(params->decisions);
     free(params->decisionsB);
     free(params->decisions_send);
-    free(params->decisions_gemm_gpu);
+    free(params->gemm_hp_arg);
+    free(params->gemm_sp_arg);
     free(params->norm_tile);
     free(params->norm_tileB);
     

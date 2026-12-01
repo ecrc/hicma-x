@@ -300,29 +300,38 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
     )  /**< Check if tile (m,n) should be allocated in double precision */
 
 /* ============================================================================
- * GPU GEMM variants (--tensor_gemm_hp, --tensor_gemm_sp, --tensor_gemm;
- * decisions_gemm_gpu)
+ * GPU GEMM types (--gemm_hp, --gemm_sp; --tensor_gemm of 0.1.0)
  *
- * params->tensor_gemm holds exactly one variant for the GEMMs of FP16 tiles
- * (one of the five bits 0x8 to 0x80, --tensor_gemm_hp), optionally with
- * MASK_TF32 for the FP32 GEMMs (--tensor_gemm_sp 0x4); --tensor_gemm sets both;
- * hicma_parsec_init rejects any other value and the variants a path does not
- * implement, and every GEMM body derives its operand, C and compute types from
- * HICMA_FP16_GEMM(). MASK_FP64 and MASK_FP32 are accepted (0.1.0's default
- * 0xb has them) and change nothing; in decisions_gemm_gpu they mark the FP64
- * and FP32 GEMMs.
+ * The GEMMs that update an FP64 tile run in FP64. Those of an FP32 tile run in
+ * FP32, or in TF32 on NVIDIA tensor cores with --gemm_sp tf32
+ * (params->gemm_sp_tf32). Those of a 16-bit ("HP") tile read A and B in FP16
+ * or BF16 and keep C in FP32 or in that 16-bit type: params->gemm_hp, set
+ * with --gemm_hp. hicma_parsec_params_check refuses the types a Cholesky
+ * kind does not implement.
  * ============================================================================ */
-#define MASK_FP64                  0x1   /**< FP64 GEMM */
-#define MASK_FP32                  0x2   /**< FP32 GEMM */
-#define MASK_TF32                  0x4   /**< FP32 GEMM on TF32 tensor cores */
-#define MASK_TF16_A16_B16_C32_OP32 0x8   /**< FP16 A and B, FP32 C and compute (default) */
-#define MASK_TF16_A16_B16_C16_OP16 0x10  /**< FP16 A, B and C, FP16 compute */
-#define MASK_BF16_A16_B16_C32_OP32 0x20  /**< BF16 A and B, FP32 C and compute */
-#define MASK_BF16_A16_B16_C16_OP16 0x40  /**< BF16 A, B and C, FP32 compute */
-#define MASK_TF16_A16_B16_C16_OP32 0x80  /**< FP16 A, B and C, FP32 compute (TRMM only) */
-#define MASK_ONLY_FP16             0xFFFF8 /**< The FP16 variant bits */
-/** The FP16 GEMM variant chosen with --tensor_gemm: one MASK_* bit */
-#define HICMA_FP16_GEMM(params)    ((params)->tensor_gemm & MASK_ONLY_FP16)
+typedef enum hicma_gemm_hp_e {
+    HICMA_GEMM_HP_FP16 = 0,       /**< fp16: FP16 A and B; FP32 C and accumulation (default) */
+    HICMA_GEMM_HP_FP16_C16_ACC16, /**< fp16_c16_acc16: FP16 A, B and C; FP16 accumulation */
+    HICMA_GEMM_HP_FP16_C16,       /**< fp16_c16: FP16 A, B and C; FP32 accumulation (TRMM only) */
+    HICMA_GEMM_HP_BF16,           /**< bf16: BF16 A and B; FP32 C and accumulation */
+    HICMA_GEMM_HP_BF16_C16,       /**< bf16_c16: BF16 A, B and C; FP32 accumulation */
+    HICMA_GEMM_HP_COUNT
+} hicma_gemm_hp_t;
+
+/** The A and B operands are BF16 (else FP16) */
+static inline int hicma_gemm_hp_is_bf16(hicma_gemm_hp_t t)
+{
+    return HICMA_GEMM_HP_BF16 == t || HICMA_GEMM_HP_BF16_C16 == t;
+}
+
+/** C is kept in the operands' 16-bit type during the updates (else in FP32) */
+static inline int hicma_gemm_hp_c16(hicma_gemm_hp_t t)
+{
+    return HICMA_GEMM_HP_FP16 != t && HICMA_GEMM_HP_BF16 != t;
+}
+
+/** The --gemm_hp name of t ("fp16", "bf16_c16", ...) */
+const char *hicma_gemm_hp_name(hicma_gemm_hp_t t);
 
 /* ============================================================================
  * GPU architecture definitions
@@ -334,9 +343,6 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
 /* ============================================================================
  * Feature enablement flags
  * ============================================================================ */
-#ifndef ENABLE_TF16_A16_B16_C16_OP16
-#define ENABLE_TF16_A16_B16_C16_OP16   0  /**< Enable TF16 A16 B16 C16 OP16 (tensor core operations) */
-#endif
 #ifndef HAVE_HP
 #define HAVE_HP                        1  /**< Enable half precision support (FP16) */
 #endif
@@ -423,6 +429,11 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define RECEIVER_CONVERT 0  /**< Receiver converts data (reduce sender overhead) */
 #define SENDER_CONVERT   1  /**< Sender converts data (reduce receiver overhead) */
 #define ADAPTIVE_CONVERT 2  /**< Adaptive conversion strategy (dynamic selection) */
+
+/* Sparse modes (--sparse, params->sparse) */
+#define NOT_SPARSE     0  /**< Dense: every tile is stored */
+#define SPARSE_NORMAL  1  /**< Sparse TLR: rank-0 tiles are skipped (kind 6) */
+#define SPARSE_BALANCE 2  /**< Sparse TLR with a workload-balanced distribution (kind 7; any value >= 2) */
 
 /* Cholesky decomposition variants - different algorithm implementations */
 #define DENSE_TLR_MP          1  /**< Dense TLR mixed precision (dense band + low-rank off-band) */
@@ -515,14 +526,13 @@ typedef int64_t hicma_parsec_int64_t;  /**< Standard 64-bit integer type */
 #define FLOPS_GEMM(__m, __n, __k) (FMULS_GEMM((__m), (__k), (__n)) + FADDS_GEMM((__m), (__k), (__n)))  /**< Calculate total FLOPS for GEMM operation */
 
 /* Machine epsilon values - precision limits for different floating point formats */
+#define EPS_DP     1.11e-16  /**< Double precision epsilon (IEEE 754); FP64 tiles need no threshold */
 #define EPS_SP     5.96e-08  /**< Single precision epsilon (IEEE 754) */
 #define EPS_HP     4.88e-04  /**< Half precision epsilon (IEEE 754) */
-#define EPS_HP_GPU 8.88e-01  /**< Half precision GPU epsilon (relaxed precision) */
 #define EPS_FP8    0.0625    /**< FP8 precision epsilon (custom 8-bit format) */
 #define EPS_BF16   3.91e-03  /**< bfloat16 epsilon (8-bit significand) */
-/** Epsilon of the "HP" tiles: their GPU GEMMs run in BF16 with --tensor_gemm_hp 0x20 or 0x40 */
-#define HICMA_EPS_HP(params) ((HICMA_FP16_GEMM(params) & (MASK_BF16_A16_B16_C32_OP32 | MASK_BF16_A16_B16_C16_OP16)) \
-                              ? EPS_BF16 : EPS_HP)
+/** Epsilon of the "HP" tiles: their GPU GEMMs run in BF16 with --gemm_hp bf16 or bf16_c16 */
+#define HICMA_EPS_HP(params) (hicma_gemm_hp_is_bf16((params)->gemm_hp) ? EPS_BF16 : EPS_HP)
 
 /* ============================================================================
  * JDF (Job Data Flow) identifiers
@@ -661,7 +671,7 @@ typedef struct hicma_parsec_params_s {
     int reorder_gemm;         /**< Enable GEMM reordering */
     int kind_of_cholesky;     /**< Type of Cholesky decomposition */
     int auto_band;            /**< Enable automatic band size tuning */
-    int sparse;               /**< 0: dense; 1: sparse TLR (kind 6); > 1: sparse TLR, workload-balanced (kind 7) */
+    int sparse;               /**< NOT_SPARSE, SPARSE_NORMAL (kind 6) or >= SPARSE_BALANCE (kind 7) */
     int adaptive_maxrank;     /**< Enable adaptive maxrank adjustment */
     int left_looking;         /**< Use left-looking algorithm */
     int enable_stochastic_rounding; /**< Enable stochastic rounding kernels when available */
@@ -687,9 +697,11 @@ typedef struct hicma_parsec_params_s {
     int nsnp;                 /**< Number of SNPs for genomics */
     int rbf_kernel;           /**< RBF kernel type */
     int order;                /**< Matrix reordering method */
-    int tensor_gemm;          /**< GPU GEMM variants (MASK_*): one FP16 variant, optionally MASK_TF32 */
-    int tensor_gemm_sp;       /**< --tensor_gemm_sp: MASK_FP32 or MASK_TF32; -1: from --tensor_gemm */
-    int tensor_gemm_hp;       /**< --tensor_gemm_hp: one FP16 variant; -1: from --tensor_gemm */
+    hicma_gemm_hp_t gemm_hp;  /**< GPU GEMMs of the 16-bit tiles (--gemm_hp) */
+    int gemm_sp_tf32;         /**< 1: GPU GEMMs of the FP32 tiles in TF32 (--gemm_sp tf32) */
+    char *gemm_hp_arg;        /**< --gemm_hp as given; NULL: not given */
+    char *gemm_sp_arg;        /**< --gemm_sp as given; NULL: not given */
+    int tensor_gemm;          /**< --tensor_gemm (0.1.0's bitmask) as given; -1: not given */
     int datatype_convert;     /**< Data type conversion strategy */ 
 
     /* ========================================================================
@@ -775,7 +787,6 @@ typedef struct hicma_parsec_params_s {
     size_t *tile_host_bytes;  /**< adaptive_memory: bytes of each host tile buffer when not FP64-sized (0 = FP64 size from generation) */
     uint16_t *decisions_storage_final; /**< Final stored precision after POTRF/TRSM for each tile */
     uint16_t *decisions_send; /**< Data conversion decisions for each tile */
-    uint16_t *decisions_gemm_gpu; /**< GPU GEMM type decisions for each tile */
     uint16_t *decisionsB;      /**< Precision decisions for each tile */
 
 

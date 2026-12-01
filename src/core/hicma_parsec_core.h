@@ -60,18 +60,10 @@ void hicma_parsec_core_memory_allocation(void **A, size_t nb_elements, char *all
 void hicma_parsec_core_memory_free(void *A);
 
 /**
- * @brief Configure initialized taskpool arenas to allocate pinned host memory.
- *
- * Uninitialized entries are ignored. This must be called before an arena makes
- * its first allocation so that allocation and release always use a matched pair.
- */
-void hicma_parsec_arenas_use_pinned_memory(parsec_arena_datatype_t *arenas,
-                                           int arena_count);
-
-/**
  * @brief Make every arena constructed from now on, those of DPLASMA's
- * taskpools included, allocate pinned host memory on HIP (pageable memory if
- * that fails; the free releases either). No effect in other builds.
+ * taskpools included, allocate pinned host memory (pageable memory if that
+ * fails; the free releases either): --arena_pinned_memory. No effect without
+ * GPUs.
  */
 void hicma_parsec_arenas_pin_all(void);
 
@@ -592,7 +584,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier
  * @param[out] C Result matrix
  * @param[in] ldc Leading dimension of C
- * @param[in] tensor_gemm Tensor core GEMM flag
+ * @param[in] tf32 1: TF32 tensor cores (--gemm_sp tf32), 0: FP32
  * @return cuBLAS status
  */
 cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
@@ -603,7 +595,7 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                                       const float *B, int ldb,
                                       const float *beta,
                                       float *C, int ldc,
-                                      int tensor_gemm);
+                                      int tf32);
 
 /**
  * @brief GPU implementation of Cholesky factorization (POTRF)

@@ -4,6 +4,7 @@
 - [Overview](#overview)
 - [Features](#features)
 - [Quick start](#quick-start)
+- [GPU GEMM types](#gpu-gemm-types)
 - [Building](#building)
 - [Testing](#testing)
 - [Release notes](#release-notes)
@@ -105,6 +106,106 @@ or one process per socket of 18 cores: `--map-by ppr:1:package:pe=18`.
 
 `--help` lists the options; [TESTS.md](TESTS.md) explains them and gives
 tuning notes.
+
+## GPU GEMM types
+
+In a GPU run, a GEMM that updates an FP64 tile runs in FP64. For tiles stored
+in FP32 or in a 16-bit type (set by the precision bands or the adaptive
+decisions), two options choose the GEMM:
+
+- `--gemm_hp NAME` for the 16-bit tiles;
+- `--gemm_sp NAME` for the FP32 tiles.
+
+Give the value after a space, as in `--gemm_hp bf16`. Both options can be
+used in one run.
+
+**Defaults:** `--gemm_hp fp16` (FP16 A and B, FP32 C and accumulation) and
+`--gemm_sp fp32`, on CUDA and on HIP alike. A HIP run with FP16 tiles prints
+a start-up note that suggests `bf16`, except on gfx906.
+
+### `--gemm_hp`
+
+| Value | A, B | C during the updates | Accumulation | Where it works |
+|---|---|---|---|---|
+| `fp16` (default) | FP16 | FP32 | FP32 | everywhere |
+| `fp16_c16_acc16` | FP16 | FP16 | FP16 | every Cholesky kind, not with `--adaptive_decision_runtime`, and on GPUs not when a low-rank tile has rank 0; in the TRMM the same as `fp16` |
+| `bf16` | BF16 | FP32 | FP32 | dense layout only (`--band_dense` ≥ NT), not kind 3, not with `--datatype_convert 2` or `--adaptive_decision_runtime` |
+| `bf16_c16` | BF16 | BF16 | FP32 | as `bf16` |
+| `fp16_c16` | FP16 | FP16 | FP32 | the TRMM only; the Cholesky refuses it |
+
+With `bf16` or `bf16_c16`, the adaptive decisions use BF16's epsilon.
+
+### `--gemm_sp`
+
+- `fp32` (default).
+- `tf32` uses the TF32 tensor cores of NVIDIA GPUs. It applies in kinds 1, 2,
+  4, 5, 8, 9 and 10, and has no effect in kind 3, with
+  `--adaptive_decision_runtime`, or in the TRMM. On AMD GPUs it warns and runs
+  in FP32.
+
+### Examples
+
+Kind 5 (the default kind) with FP64 tiles near the diagonal, then FP32, then
+BF16:
+
+```bash
+build/tests/testing_potrf_tlr --kind_of_problem 2 --N 8192 --NB 1024 --gpus 1 --check 1 --band_dense_dp 2 --band_dense_sp 4 --band_dense_hp 8 --gemm_hp bf16 --check_tol 1e-4
+```
+
+The FP32 tiles in TF32:
+
+```bash
+build/tests/testing_potrf_tlr --kind_of_problem 2 --N 8192 --NB 1024 --gpus 1 --check 1 --band_dense_dp 2 --band_dense_sp 8 --gemm_sp tf32 --check_tol 1e-4
+```
+
+Kind 3 with FP16 accumulation:
+
+```bash
+build/tests/testing_potrf_tlr --kind_of_problem 2 --N 8192 --NB 1024 --gpus 1 --check 1 --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check_tol 1e-4
+```
+
+### Choosing a type
+
+On an A100 (kind 5, N = 8192, NB = 1024, FP64/FP32/FP16 bands of 2/2/4
+tiles), the residual ||LL^T-A||/||A|| depends on the 16-bit type:
+
+| `--gemm_hp` | Residual |
+|---|---|
+| `fp16` | 8.5e-7 |
+| `bf16` | 6.7e-6 |
+| `fp16_c16_acc16` | 2.3e-5 |
+| `bf16_c16` | 1.0e-4 |
+
+The 16-bit types change the time by a few percent only. For an FP32 band,
+`tf32` cut the time from 0.90 s to 0.56 s, and the residual went from 5.1e-8
+to 5.1e-6.
+
+- `fp16`, the default, is the most accurate.
+- On AMD gfx90a GPUs (MI210, MI250X), use `bf16`: their FP16 GEMMs flush small
+  values to zero.
+- On gfx906 (Radeon VII), keep `fp16`: it has no BF16 hardware, and BF16 runs
+  about 6x slower there.
+
+### Command lines from 0.1.0
+
+The 0.1.0 bitmask `--tensor_gemm` still works:
+
+| `--tensor_gemm` | Same as |
+|---|---|
+| `0x8` | `--gemm_hp fp16` |
+| `0x10` | `--gemm_hp fp16_c16_acc16` |
+| `0x20` | `--gemm_hp bf16` |
+| `0x40` | `--gemm_hp bf16_c16` |
+| `0x80` | `--gemm_hp fp16_c16` |
+| plus `0x4` | `--gemm_sp tf32` |
+
+`0x1` and `0x2` change nothing. If both forms are given, `--gemm_hp` and
+`--gemm_sp` override the matching part of `--tensor_gemm`.
+
+An unknown name, a bitmask with no 16-bit type or with several (`0x3`,
+`0x18`), and a type that the chosen kind does not support are refused before
+the factorization, with a message that says why. "GPU GEMM types" in
+[TESTS.md](TESTS.md) has the full details and the timings.
 
 ## Building
 

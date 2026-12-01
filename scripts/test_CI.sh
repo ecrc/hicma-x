@@ -138,7 +138,7 @@ if [ "$GPUS" -gt 0 ]; then
     L="--kind_of_problem 2 --N 8192 --NB 512 --gpus $GPUS --check 1 --fixedacc 1e-4 --maxrank 256"
     run gpu_dense_fp64          1 $P $G
     # on AMD GPUs the adaptive FP16 tiles run in BF16 (FP16 subnormals are flushed)
-    HPV=""; [ "$HIP_BUILD" -eq 1 ] && HPV="--tensor_gemm_hp 0x20"
+    HPV=""; [ "$HIP_BUILD" -eq 1 ] && HPV="--gemm_hp bf16"
     run gpu_dense_adaptive      1 $P $G --adaptive_decision 1 $HPV
     run gpu_dense_band2         1 $P $G --band_dense 2 --maxrank 512
     run gpu_fp8_static          1 $P $G --kind_of_cholesky 8 --adaptive_decision 1 $HPV
@@ -151,17 +151,17 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_band_dp_sp_hp       1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5
     run gpu_band_dp_sp_hp_sender 1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-5
     run gpu_band_sp_hp          1 $P $G --kind_of_cholesky 4 --band_dense_sp 4 --check_tol 1e-5
-    run gpu_band_hp_fp16acc     1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --tensor_gemm 0x10 --check_tol 1e-4
+    run gpu_band_hp_fp16acc     1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check_tol 1e-4
     run gpu_tlr_mp_hp_band      1 $P $L --kind_of_cholesky 1 --band_dense 4 --band_dense_dp 1 --band_dense_sp 2 --check_tol 3e-4
     run gpu_dense_adaptive_sr   1 $P $G --adaptive_decision 1 --enable_stochastic_rounding 1
     else
     print_warning "GPU cases of kinds 1-4 (CUDA bodies only, refused on HIP)"; skipped=$((skipped+1))
     fi
     # kinds 5 and 8 (CUDA and HIP; TF32 runs in FP32 on HIP)
-    run gpu_dense_bf16          1 $P $G --band_dense_dp 2 --band_dense_sp 4 --band_dense_hp 8 --tensor_gemm_hp 0x20 --check_tol 1e-4
+    run gpu_dense_bf16          1 $P $G --band_dense_dp 2 --band_dense_sp 4 --band_dense_hp 8 --gemm_hp bf16 --check_tol 1e-4
     run gpu_dense_bf16_c16      1 $P $G --band_dense_dp 2 --band_dense_sp 4 --band_dense_hp 8 --tensor_gemm 0x40 --check_tol 1e-3
-    run gpu_dense_tf32          1 $P $G --band_dense_dp 2 --band_dense_sp 8 --tensor_gemm_sp 0x4 --check_tol 1e-4
-    run gpu_tlr_adaptive_fp16acc 1 $P $L --band_dense 4 --adaptive_decision 1 --tensor_gemm_hp 0x10 --check_tol 1e-4
+    run gpu_dense_tf32          1 $P $G --band_dense_dp 2 --band_dense_sp 8 --gemm_sp tf32 --check_tol 1e-4
+    run gpu_tlr_adaptive_fp16acc 1 $P $L --band_dense 4 --adaptive_decision 1 --gemm_hp fp16_c16_acc16 --check_tol 1e-4
     run gpu_tlr_hp_band         1 $P $L --band_dense 4 --band_dense_dp 1 --band_dense_sp 2 --check_tol 3e-4
     run gpu_tlr_fp8_band        1 $P $L --kind_of_cholesky 8 --band_dense 6 --band_dense_dp 1 --band_dense_sp 2 --band_dense_hp 3 --adddiag 100 --check_tol 3e-4
     run gpu_trmm_adaptive       1 $T --N 2000 --K 1500 --NB 256 --gpus $GPUS --check 1 --adaptive_decision 1 --fixedacc 1e-4

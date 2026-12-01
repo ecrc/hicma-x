@@ -653,10 +653,11 @@ BODY [type=CUDA]
                     descA->mb, descA->nb, NULL, parsec_body.stream) );
         }
 
-        /* FP16 GEMM variant, 0x8 or 0x10 here (hicma_parsec_init): 0x10 keeps
-         * C in FP16 from the first to the last update and computes in FP16 */
-        const int c16 = MASK_TF16_A16_B16_C32_OP32 != HICMA_FP16_GEMM(params_tlr);
-        const int compute16 = MASK_TF16_A16_B16_C16_OP16 == HICMA_FP16_GEMM(params_tlr);
+        /* --gemm_hp, fp16 or fp16_c16_acc16 here (hicma_parsec_params_check):
+         * fp16_c16_acc16 keeps C in FP16 from the first to the last update
+         * and accumulates in FP16 */
+        const int c16 = hicma_gemm_hp_c16(params_tlr->gemm_hp);
+        const int compute16 = HICMA_GEMM_HP_FP16_C16_ACC16 == params_tlr->gemm_hp;
 
         /* First local GEMM convert C from single to half */
         if( 0 == k && c16 ) {

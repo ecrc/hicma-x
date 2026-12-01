@@ -164,7 +164,8 @@ after the library changes.
   GPUs, fully dense TLR kinds, and launcher bindings. See
   chapter 3 of the report.
 - 2026-11-08 (seventh pass, on request): `--tensor_gemm` redesigned
-  (`--tensor_gemm_hp`, `--tensor_gemm_sp`, `TODOs` item 12) after wrong
+  (`--tensor_gemm_hp`, `--tensor_gemm_sp`, `TODOs` item 12; named
+  `--gemm_hp` and `--gemm_sp` in the review of PR #14) after wrong
   results and crashes with several masks; an independent review and rounds
   of checks closed five more paths; a static FP16 band with low-rank tiles
   is refused on GPUs (cause open). See chapter 3 of the report.

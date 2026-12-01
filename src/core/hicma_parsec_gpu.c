@@ -531,63 +531,124 @@ void gpu_handle_fini( hicma_parsec_data_t *data ) {
     free( ws );
 }
 
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-/* rocBLAS sets a handle up (workspace, kernel code objects) at its first
- * call, which in a GPU run happened inside the factorization: on an MI210 the
- * first dense factorization at N=8192 took 0.52 s and the next ones 0.055 s
- * (DPLASMA: 0.126 s, then 0.060 s; 0.058 s for the first one with this
- * warm-up). Call every handle of a stream once, at tile size, with the
- * routines and precisions the Cholesky uses, including the GPU POTRF
- * (hicma_potrf_lower_hip_*, which calls hipBLAS); the buffers are scratch and
- * are zeroed again afterwards. HIP only: the gap was measured on AMD GPUs;
- * CUDA builds have no such warm-up. */
-static void hicma_gpu_handles_warmup( parsec_potrf_stream_workspace_t *sw, hipStream_t stream, int mb )
+/* A BLAS or solver handle sets itself up (workspace, kernels) at its first
+ * call, and CUDA and HIP load a kernel when it first runs: in a GPU run all
+ * of this used to happen inside the first, timed, factorization. On an MI210
+ * the first dense factorization at N=8192 took 0.52 s and the next ones
+ * 0.055 s (0.058 s for the first one after this warm-up); on an A100 at
+ * N=32768 the first was 0.06 s (FP64) to 0.23 s (kind 10 at 1e-3) slower than
+ * the next ones. Call every handle of a stream once, at tile size, with the
+ * routines and types the Cholesky uses (the 16-bit GEMMs of --gemm_hp only:
+ * BF16 GEMMs cost 0.67 s on a GPU without BF16 hardware such as gfx906); the
+ * buffers are scratch and are zeroed again afterwards. */
+static void hicma_gpu_handles_warmup( const hicma_parsec_params_t *params, parsec_potrf_stream_workspace_t *sw,
+                                      cudaStream_t stream, int mb )
 {
     void *A = sw->gpu_buffer_A, *B = sw->gpu_buffer_B, *C = sw->gpu_buffer_C;
     const size_t bytes = (size_t)mb * mb * sizeof(double);
     const double d1 = 1.0, d0 = 0.0;
     const float s1 = 1.0f, s0 = 0.0f;
+    const int bf16 = hicma_gemm_hp_is_bf16(params->gemm_hp);
+    const cudaDataType_t t16 = bf16 ? CUDA_R_16BF : CUDA_R_16F;
     if( NULL == A || NULL == B || NULL == C || NULL == sw->handle_cublas ) return;
-    hipMemsetAsync(A, 0, bytes, stream);
-    hipMemsetAsync(B, 0, bytes, stream);
-    hipMemsetAsync(C, 0, bytes, stream);
-    hipblasHandle_t blas[2] = { sw->handle_cublas, sw->handle_cublas_tensor };
+    cudaMemsetAsync(A, 0, bytes, stream);
+    cudaMemsetAsync(B, 0, bytes, stream);
+    cudaMemsetAsync(C, 0, bytes, stream);
+    cublasHandle_t blas[2] = { sw->handle_cublas, sw->handle_cublas_tensor };
     for( int h = 0; h < 2; h++ ) {
         if( NULL == blas[h] ) continue;
-        hipblasSetStream(blas[h], stream);
-        hipblasDgemm(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &d1, A, mb, B, mb, &d0, C, mb);
-        hipblasSgemm(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &s1, A, mb, B, mb, &s0, C, mb);
-        hipblasGemmEx(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &d1, A, HIPBLAS_R_64F, mb, B, HIPBLAS_R_64F, mb,
-                      &d0, C, HIPBLAS_R_64F, mb, HIPBLAS_R_64F, HIPBLAS_GEMM_DEFAULT);
-        hipblasGemmEx(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &s1, A, HIPBLAS_R_32F, mb, B, HIPBLAS_R_32F, mb,
-                      &s0, C, HIPBLAS_R_32F, mb, HIPBLAS_R_32F, HIPBLAS_GEMM_DEFAULT);
-        hipblasGemmEx(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &s1, A, HIPBLAS_R_16F, mb, B, HIPBLAS_R_16F, mb,
-                      &s0, C, HIPBLAS_R_32F, mb, HIPBLAS_R_32F, HIPBLAS_GEMM_DEFAULT);
-        hipblasGemmEx(blas[h], HIPBLAS_OP_N, HIPBLAS_OP_T, mb, mb, mb, &s1, A, HIPBLAS_R_16B, mb, B, HIPBLAS_R_16B, mb,
-                      &s0, C, HIPBLAS_R_32F, mb, HIPBLAS_R_32F, HIPBLAS_GEMM_DEFAULT);
+        cublasSetStream(blas[h], stream);
+        cublasDgemm(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &d1, A, mb, B, mb, &d0, C, mb);
+        cublasSgemm(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, mb, B, mb, &s0, C, mb);
+        cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &d1, A, CUDA_R_64F, mb, B, CUDA_R_64F, mb,
+                     &d0, C, CUDA_R_64F, mb, CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
+        cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, CUDA_R_32F, mb, B, CUDA_R_32F, mb,
+                     &s0, C, CUDA_R_32F, mb,
+                     params->gemm_sp_tf32 ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        /* 16-bit operands, FP32 C (also the run-time decision's FP16 GEMM) */
+        cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, CUDA_R_16F, mb, B, CUDA_R_16F, mb,
+                     &s0, C, CUDA_R_32F, mb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        if( bf16 )
+            cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, t16, mb, B, t16, mb,
+                         &s0, C, CUDA_R_32F, mb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        if( hicma_gemm_hp_c16(params->gemm_hp) && HICMA_GEMM_HP_FP16_C16_ACC16 != params->gemm_hp )
+            cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, t16, mb, B, t16, mb,
+                         &s0, C, t16, mb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        if( HICMA_GEMM_HP_FP16_C16_ACC16 == params->gemm_hp ) {
+            char h1[16], h0[16];
+            hicma_parsec_fp32_to_fp16_host(1.0f, &h1[0]);
+            hicma_parsec_fp32_to_fp16_host(0.0f, &h0[0]);
+            cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &h1[0], A, CUDA_R_16F, mb, B, CUDA_R_16F, mb,
+                         &h0[0], C, CUDA_R_16F, mb, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT);
+        }
     }
-    hipblasDtrsm(sw->handle_cublas, HIPBLAS_SIDE_RIGHT, HIPBLAS_FILL_MODE_LOWER, HIPBLAS_OP_T, HIPBLAS_DIAG_NON_UNIT,
-                 mb, mb, &d1, A, mb, C, mb);
-    hipblasStrsm(sw->handle_cublas, HIPBLAS_SIDE_RIGHT, HIPBLAS_FILL_MODE_LOWER, HIPBLAS_OP_T, HIPBLAS_DIAG_NON_UNIT,
-                 mb, mb, &s1, A, mb, C, mb);
-    hipblasDsyrk(sw->handle_cublas, HIPBLAS_FILL_MODE_LOWER, HIPBLAS_OP_N, mb, mb, &d1, A, mb, &d1, C, mb);
-    hipblasSsyrk(sw->handle_cublas, HIPBLAS_FILL_MODE_LOWER, HIPBLAS_OP_N, mb, mb, &s1, A, mb, &s1, C, mb);
+    cublasDtrsm(sw->handle_cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT,
+                mb, mb, &d1, A, mb, C, mb);
+    cublasStrsm(sw->handle_cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT,
+                mb, mb, &s1, A, mb, C, mb);
+    cublasDsyrk(sw->handle_cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, mb, mb, &d1, A, mb, &d1, C, mb);
+    cublasSsyrk(sw->handle_cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, mb, mb, &s1, A, mb, &s1, C, mb);
     if( NULL != sw->handle_cublas_deviceptr ) {  /* norms of the run-time decision, result on the device */
-        hipblasSetStream(sw->handle_cublas_deviceptr, stream);
-        hipblasDnrm2(sw->handle_cublas_deviceptr, mb * mb, A, 1, (double *)B);
-        hipblasSnrm2(sw->handle_cublas_deviceptr, mb * mb, A, 1, (float *)B);
+        cublasSetStream(sw->handle_cublas_deviceptr, stream);
+        cublasDnrm2(sw->handle_cublas_deviceptr, mb * mb, A, 1, (double *)B);
+        cublasSnrm2(sw->handle_cublas_deviceptr, mb * mb, A, 1, (float *)B);
     }
-    if( NULL != sw->handle_cusolver && NULL != sw->gpu_buffer ) {  /* the GPU POTRF, hicma_potrf_lower_hip_* */
-        hipblasSetStream(sw->handle_cusolver, stream);
+    if( NULL != sw->handle_cusolver && NULL != sw->gpu_buffer ) {  /* the GPU POTRF (hicma_parsec_core_potrf_gpu) */
+        cusolverDnSetStream(sw->handle_cusolver, stream);
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
         hicma_potrf_lower_hip_d(sw->handle_cusolver, mb, (double *)C, mb, (int *)sw->gpu_buffer);
         hicma_potrf_lower_hip_s(sw->handle_cusolver, mb, (float *)C, mb, (int *)sw->gpu_buffer);
-    }
-    hipMemsetAsync(A, 0, bytes, stream);
-    hipMemsetAsync(B, 0, bytes, stream);
-    hipMemsetAsync(C, 0, bytes, stream);
-    hipStreamSynchronize(stream);
-}
+#else
+        char *work = (char *)sw->gpu_buffer;
+        const int lwork = sw->gpu_buffer_size;
+        cusolverDnDpotrf(sw->handle_cusolver, CUBLAS_FILL_MODE_LOWER, mb, (double *)C, mb, (double *)work, lwork,
+                         (int *)(work + (size_t)lwork * sizeof(double)));
+        cusolverDnSpotrf(sw->handle_cusolver, CUBLAS_FILL_MODE_LOWER, mb, (float *)C, mb, (float *)work, lwork,
+                         (int *)(work + (size_t)lwork * sizeof(float)));
 #endif
+    }
+    cudaMemsetAsync(A, 0, bytes, stream);
+    cudaMemsetAsync(B, 0, bytes, stream);
+    cudaMemsetAsync(C, 0, bytes, stream);
+    cudaStreamSynchronize(stream);
+}
+
+/* Run once each OmniCast conversion kernel the Cholesky uses, on a small
+ * tile, so that the GPU loads them before the first factorization (CUDA
+ * loads a kernel at its first launch). S and T are scratch buffers of at
+ * least 64 x 64 doubles; their content is left undefined. */
+static void hicma_gpu_conversions_warmup( const hicma_parsec_params_t *params, parsec_potrf_stream_workspace_t *sw,
+                                          void *S, void *T, cudaStream_t stream )
+{
+    const int n = 64;
+    const int sr = params->enable_stochastic_rounding;
+    const omnicast_dtype_t t16 = hicma_gemm_hp_is_bf16(params->gemm_hp) ? OMNICAST_BF16 : OMNICAST_FP16;
+    const omnicast_dtype_t wide[2] = { OMNICAST_FP64, OMNICAST_FP32 };
+    const omnicast_dtype_t other[2] = { OMNICAST_FP32, OMNICAST_FP64 };  /* FP64 <-> FP32 */
+    (void)sw;
+    cudaMemsetAsync(S, 0, (size_t)n * n * sizeof(double), stream);
+    for( int w = 0; w < 2; w++ ) {
+        omnicast_gpu_convert_2d(wide[w], S, n, other[w], T, n, n, n, NULL, stream);
+        omnicast_gpu_convert_2d(wide[w], S, n, t16, T, n, n, n, NULL, stream);
+        omnicast_gpu_convert_2d(wide[w], S, n, OMNICAST_FP16, T, n, n, n, HICMA_OMNICAST_SCALED(0.5f), stream);
+        if( sr ) {
+            omnicast_gpu_convert_2d(wide[w], S, n, t16, T, n, n, n, HICMA_OMNICAST_SR(1, 1), stream);
+            omnicast_gpu_convert_2d(OMNICAST_FP64, S, n, OMNICAST_FP32, T, n, n, n, HICMA_OMNICAST_SR(1, 1), stream);
+        }
+    }
+    omnicast_gpu_convert_2d(t16, S, n, OMNICAST_FP32, T, n, n, n, NULL, stream);
+    omnicast_gpu_convert_2d(OMNICAST_FP16, S, n, OMNICAST_FP64, T, n, n, n, NULL, stream);
+    omnicast_gpu_convert_inplace_2d(OMNICAST_FP32, t16, S, n, n, n, HICMA_OMNICAST_SR(sr, 1), stream);
+    omnicast_gpu_convert_inplace(t16, OMNICAST_FP32, S, (size_t)n * n, NULL, stream);
+#if HAVE_FP8
+    if( params->fp8_enabled && NULL != sw->fp8_scale ) {
+        for( int w = 0; w < 2; w++ )
+            hicma_parsec_fp8_operand_GPU(wide[w], n, n, S, n, T, n, n, n, sw->fp8_scale, params->fp8_scaling, stream);
+    }
+#endif
+    (void)cudaGetLastError();  /* a warm-up failure is reported again where it matters */
+    cudaStreamSynchronize(stream);
+}
 
 /**
  * @brief Initialize GPU temporary buffer
@@ -855,9 +916,13 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
                 }
             }
 
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-            hicma_gpu_handles_warmup(&data->ws_gpu->gpu_workspace[i].stream_workspace[j], cuda_stream->cuda_stream, mb);
-#endif
+            hicma_gpu_handles_warmup(params, &data->ws_gpu->gpu_workspace[i].stream_workspace[j],
+                                     cuda_stream->cuda_stream, mb);
+            if( 2 == j )  /* once per GPU, on its first compute stream (0 and 1 move data) */
+                hicma_gpu_conversions_warmup(params, &data->ws_gpu->gpu_workspace[i].stream_workspace[j],
+                                             data->ws_gpu->gpu_workspace[i].stream_workspace[j].gpu_buffer_A,
+                                             data->ws_gpu->gpu_workspace[i].stream_workspace[j].gpu_buffer_B,
+                                             cuda_stream->cuda_stream);
         }
 
         /* GEMM operand caches shared by the device's streams; device memory

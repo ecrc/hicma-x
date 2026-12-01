@@ -301,10 +301,12 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   and the `#if 0` blocks around them.
 - Macros and data structures reviewed (`docs/code-review.md`, section 9).
   Unused names removed from the installed headers: 16 datatype identifiers,
-  three tile formats, three sparse modes, `DATATYPE_USE`, `EPS_DP`,
-  `THRESHOLD_MEMORY_PER_NODE` (its check could not fire), `str`/`xstr`, 29
+  three tile formats, `DATATYPE_USE`, `THRESHOLD_MEMORY_PER_NODE` (its check could not fire), `str`/`xstr`, 29
   HIP aliases, and the fields `HMB`, `start_time_kernel_sqr_sum_vec` and
   `str_problem` of `hicma_parsec_params_t`. `SYNC_TIME_PRINT` is defined once.
+  The sparse modes (`NOT_SPARSE`, `SPARSE_NORMAL`, `SPARSE_BALANCE`) and
+  `EPS_DP` stay, and the code now compares `params->sparse` with the names
+  instead of 0, 1 and 2.
   The local switches of the sources (`CALL_HCORE_DSYRK`, `ACC_DP`,
   `OWN_CONVERTOR`, `USE_OPENMP`, ...) and of the climate emulator are
   settable with `-D`, and each value compiles; two climate debug paths did
@@ -423,7 +425,7 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - `.gitignore` covers build trees, logs and editor state; LICENSE placeholder
   removed.
 
-### GPU GEMM variants (`--tensor_gemm`)
+### GPU GEMM types (`--gemm_hp`, `--gemm_sp`; `--tensor_gemm`)
 
 - The option was a bitmask of mutually exclusive choices that each GEMM body
   read bit by bit, unchecked. On a GPU: no FP16 variant (`0x3`) or two
@@ -432,21 +434,27 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   the option was ignored, and with `0x10` in a TLR run the dense and the
   low-rank GEMMs of one tile disagreed on the type of C (NaNs, then a
   crash); `0x80` in the Cholesky exited 0 without factorizing.
-- `--tensor_gemm_hp` names the variant of the FP16 tiles and
-  `--tensor_gemm_sp` FP32 or TF32 for the FP32 tiles (`TODOs` item 12);
-  `--tensor_gemm` remains the combined form (one FP16 variant, plus 0x4 for
-  TF32; 0x1 and 0x2 accepted, no effect), and the new options override its
-  parts. `hicma_parsec_init` refuses malformed values and the variants a
-  path does not implement; the GEMM bodies derive operand, C and compute
-  types from the one variant (`HICMA_FP16_GEMM`); the adaptive decisions use
-  it and TF32. The default computes as before (validation matrix identical).
+- `--gemm_hp` names the GEMM type of the 16-bit tiles (`fp16`,
+  `fp16_c16_acc16`, `bf16`, `bf16_c16`, `fp16_c16`) and `--gemm_sp` that of
+  the FP32 tiles (`fp32`, `tf32`) (`TODOs` item 12); 0.1.0's `--tensor_gemm`
+  remains accepted (one 16-bit type, plus 0x4 for TF32; 0x1 and 0x2 accepted,
+  no effect), and the new options override its parts. Inside, the bitmask is
+  gone: `params->gemm_hp` is an enum (`hicma_gemm_hp_t`, with
+  `hicma_gemm_hp_is_bf16()` and `hicma_gemm_hp_c16()`), `params->gemm_sp_tf32`
+  a flag, and the per-tile array `decisions_gemm_gpu`, which only repeated
+  them, is removed with the compile-time switch `ENABLE_TF16_A16_B16_C16_OP16`
+  (off; it would have given FP16 accumulation to tiles of tiny norm) and its
+  threshold `EPS_HP_GPU`. The dense FP16 and BF16 GEMMs are one code path.
+  `hicma_parsec_init` refuses malformed values and the types a path does not
+  implement; the adaptive decisions use the chosen type and TF32. Results are
+  bit-identical to the bitmask's (validation matrices).
 - An independent review of the change found more paths that disagreed or
   were unchecked, now handled: BF16 with `--datatype_convert 2` read the
   FP16 tiles it sends as BF16 (residual 84); the TRMM drivers skipped the
-  value check, so `--tensor_gemm_hp 0x80` was ignored there; the low-rank
-  GEMMs now take the variant of their C tile from `decisions_gemm_gpu`, as
-  the dense GEMMs do, and keep an FP8 C in FP32; 0x10 is refused when a
-  low-rank tile has rank 0 (its skipped update would skip C's conversion);
+  value check, so `fp16_c16` (0x80) was ignored there; the low-rank GEMMs
+  now use the type of the dense GEMMs and keep an FP8 C in FP32;
+  `fp16_c16_acc16` is refused when a low-rank tile has rank 0 (its skipped
+  update would skip C's conversion);
   kind 10 accepts every variant unless the decisions are made at run time.
 - GPU runs with a static FP16 band and low-rank tiles (kinds 1 and 5) gave
   wrong results (residuals 10 to 59) or segfaulted, also with 0.1.0's code.
@@ -515,8 +523,8 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   ran only in `scripts/test_CI.sh`.
 - A passing check prints its residual and bound (`Check passed: ...`), as a
   failed one did.
-- `--tensor_gemm_sp 0x4` (TF32) on a HIP build warns that AMD GPUs run those
-  GEMMs in FP32.
+- `--gemm_sp tf32` on a HIP build warns that AMD GPUs run those GEMMs in
+  FP32.
 - `--band_size_termination`: the help gave "default 3.0, on GPU"; the default
   is 0.67 and the value is used on CPUs only (with GPUs the factor comes from
   the performance model).
@@ -526,10 +534,10 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   small entries, so on an MI210 and an MI250X an adaptive kind-5 run at
   N=30720 gave 1.0e-5 for `--fixedacc 1e-8`, and `gpu_dense_adaptive` failed
   now and then (1.9e-6, 2.8e-5). The same tiles in BF16
-  (`--tensor_gemm_hp 0x20`) give 1.2e-8. `--tensor_gemm` keeps choosing and
-  the default stays FP16; a HIP run whose decisions produce FP16 tiles says
-  how many and points to 0x20, and the HIP builds' adaptive GPU tests use it.
-- With a BF16 variant (0x20, 0x40) the adaptive decisions use BF16's epsilon
+  (`--gemm_hp bf16`) give 1.2e-8. `--gemm_hp` keeps choosing and the default
+  stays FP16; a HIP run whose decisions produce FP16 tiles says how many and
+  points to `bf16`, and the HIP builds' adaptive GPU tests use it.
+- With BF16 GEMMs (`bf16`, `bf16_c16`) the adaptive decisions use BF16's epsilon
   (3.91e-3) instead of FP16's: BF16 tiles chosen with FP16's threshold missed
   `--fixedacc` by up to 8x. Static bands are unchanged.
 - HIP: every rocBLAS/rocSOLVER handle is set up before the factorization.
@@ -537,6 +545,13 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   N=8192 took 0.52 s on an MI210 and the next ones 0.055 s. Now the first one
   takes 0.058 s; at N=30720 FP64 matches DPLASMA (0.93 s) and mixed precision
   is faster than FP64 (adaptive 0.70 s, FP16 band 0.55 s), where it was slower.
+  CUDA had the same cost: on an A100 at N = 32768 the first factorization of
+  a process was 0.05 s (FP64) to 0.23 s (kind 10 at 1e-3) slower than the
+  next ones. One warm-up now serves both backends: every BLAS and solver
+  handle of each stream, and each OmniCast conversion kernel the Cholesky
+  uses (CUDA loads a kernel at its first launch); the first factorization
+  then takes as long as the next. Only the 16-bit GEMM type in use is warmed:
+  BF16 GEMMs cost 0.67 s per process on gfx906, which has no BF16 hardware.
 - The message for a GPU handle that cannot be created names
   `device_hip_memory_use` on HIP.
 - Multi-rank GPU runs under Cray MPICH (Frontier) aborted at the first
@@ -547,6 +562,8 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   initializes MPI, sets `MPICH_SMP_SINGLE_COPY_MODE=NONE`
   (`PARSEC_MCA_mpi_gpu_aware` and a user-set mode still win). With GTL and
   the variable set, two ranks with one MI250X GCD each pass as they are.
+  CUDA builds set the same mode: their host tiles come from `cudaMallocHost`,
+  also a driver mapping (no Cray system with NVIDIA GPUs was tested).
 
 ### Radeon VII pass (HIP on gfx906)
 
@@ -556,7 +573,7 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   kernels for gfx906: build against ROCm 6.3 or earlier there
   (the report, chapter 3).
 - gfx906 keeps FP16 subnormals in rocBLAS's FP16 GEMMs (FP32 and FP16 C) and
-  has no BF16 hardware: BF16 GEMMs (`--tensor_gemm_hp 0x20`) made an adaptive
+  has no BF16 hardware: BF16 GEMMs (`--gemm_hp bf16`) made an adaptive
   kind-5 run at N=30720 6x slower (12.7 s against 2.1 s). The start-up note
   that points HIP runs with FP16 tiles to BF16 is no longer printed on gfx906.
 - The operand cache gives bit-identical residuals on gfx906 (11
@@ -611,6 +628,10 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   (fork) lets an application choose the allocator of arena memory
   (`parsec_arena_data_allocate`), and HiCMA-X makes it pinned on HIP with
   more than one GPU per process. The matrix tiles are pinned already.
+  `--arena_pinned_memory 0|1` overrides that default on either backend (it
+  used to pin the Cholesky's own arenas only, on request). CUDA keeps
+  pageable arenas by default: pinned ones made two processes sharing an A100
+  6 % slower (N = 32768, FP64 and kind 5) and changed nothing with one.
 - One of the two nodes still faulted now and then (17 of 132 runs) in the
   `--check`, always in its LL^T: a `malloc` buffer that PaRSEC registers
   (`hipHostRegister`) at its first GPU use. The LL^T is now allocated like
@@ -645,7 +666,7 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - Kinds 1 to 4 have no HIP bodies. HIP GPU runs were validated on Frontier
   (MI210, MI250X) and on a Radeon VII (gfx906; the report, chapter 3).
 - AMD gfx90a GPUs (MI210, MI250X) flush FP16 subnormals in their FP16 GEMMs:
-  use `--tensor_gemm_hp 0x20` (BF16) with adaptive precisions in the dense
+  use `--gemm_hp bf16` with adaptive precisions in the dense
   layout. gfx906 keeps them and has no BF16 hardware: keep FP16 there.
 - `--enable_stochastic_rounding` is not implemented for kinds 8, 9 and 10.
 - DPLASMA's own HIP POTRF (its testers with GPUs) still calls rocSOLVER and is

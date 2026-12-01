@@ -648,7 +648,7 @@ int hicma_parsec_check_analysis( hicma_parsec_params_t *params,
         hicma_parsec_matrix_analysis_t *analysis )
 {
     /* Early return if sparse analysis is disabled */
-    if( 0 == params->sparse ) return 0; 
+    if( NOT_SPARSE == params->sparse ) return 0; 
     
     int band_size_dense = params->band_size_dense;
     int NT = params->NT;

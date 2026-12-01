@@ -167,7 +167,7 @@ static int parse_arg_value(const char *arg, int type, void *target) {
     char *endptr;
     
     switch(type) {
-        case 0: // int - base 10, or base 16 with a 0x prefix (the --tensor_gemm masks are documented in hex)
+        case 0: // int - base 10, or base 16 with a 0x prefix (--tensor_gemm is documented in hex)
             *(int*)target = strtol(arg, &endptr,
                                    ('0' == arg[0] && ('x' == arg[1] || 'X' == arg[1])) ? 16 : 10);
             return (*endptr == '\0' && endptr != arg) ? 0 : -1;
@@ -200,10 +200,65 @@ static int parse_arg_value(const char *arg, int type, void *target) {
  * @note The options array must be terminated with a NULL name entry
  * @note String comparison is case-sensitive
  */
-/* One of the five FP16 GEMM variants of --tensor_gemm_hp (MASK_* bits 0x8 to 0x80) */
-static int is_fp16_gemm_variant(int v) {
-    return MASK_TF16_A16_B16_C32_OP32 == v || MASK_TF16_A16_B16_C16_OP16 == v || MASK_BF16_A16_B16_C32_OP32 == v
-        || MASK_BF16_A16_B16_C16_OP16 == v || MASK_TF16_A16_B16_C16_OP32 == v;
+/* --gemm_hp names, in hicma_gemm_hp_t order */
+static const char *const hicma_gemm_hp_names[HICMA_GEMM_HP_COUNT] = {
+    "fp16", "fp16_c16_acc16", "fp16_c16", "bf16", "bf16_c16"
+};
+
+const char *hicma_gemm_hp_name(hicma_gemm_hp_t t)
+{
+    return (t >= 0 && t < HICMA_GEMM_HP_COUNT) ? hicma_gemm_hp_names[t] : "?";
+}
+
+/* 0.1.0's --tensor_gemm bit of each type, the 0x1 (FP64) and 0x2 (FP32)
+ * bits it also carried, and its TF32 bit */
+static const int hicma_tensor_gemm_bits[HICMA_GEMM_HP_COUNT] = { 0x8, 0x10, 0x80, 0x20, 0x40 };
+#define HICMA_TENSOR_GEMM_FP64_FP32 0x3
+#define HICMA_TENSOR_GEMM_TF32      0x4
+
+/* params->gemm_hp and gemm_sp_tf32 from --tensor_gemm, then --gemm_hp and
+ * --gemm_sp, which override its parts. NULL, or what is wrong with option
+ * *opt, whose value is then in value (size n). */
+static const char *hicma_gemm_types_set(hicma_parsec_params_t *params, const char **opt, char *value, size_t n)
+{
+    params->gemm_hp = HICMA_GEMM_HP_FP16;
+    params->gemm_sp_tf32 = 0;
+    if( params->tensor_gemm >= 0 ) {
+        const int hp_bits = params->tensor_gemm & ~(HICMA_TENSOR_GEMM_FP64_FP32 | HICMA_TENSOR_GEMM_TF32);
+        int t = 0;
+        while( t < HICMA_GEMM_HP_COUNT && hicma_tensor_gemm_bits[t] != hp_bits ) t++;
+        *opt = "--tensor_gemm";
+        snprintf(value, n, "0x%x", params->tensor_gemm);
+        if( HICMA_GEMM_HP_COUNT == t )
+            return "give exactly one FP16 GEMM variant (0x8, 0x10, 0x20, 0x40 or 0x80), optionally with 0x4 (TF32); "
+                   "or use --gemm_hp and --gemm_sp";
+        params->gemm_hp = (hicma_gemm_hp_t)t;
+        params->gemm_sp_tf32 = 0 != (params->tensor_gemm & HICMA_TENSOR_GEMM_TF32);
+    }
+    if( NULL != params->gemm_hp_arg ) {
+        int t = 0;
+        while( t < HICMA_GEMM_HP_COUNT && strcmp(params->gemm_hp_arg, hicma_gemm_hp_names[t]) ) t++;
+        *opt = "--gemm_hp";
+        snprintf(value, n, "%s", params->gemm_hp_arg);
+        if( HICMA_GEMM_HP_COUNT == t )
+            return "one of fp16, fp16_c16_acc16, fp16_c16, bf16 and bf16_c16";
+        params->gemm_hp = (hicma_gemm_hp_t)t;
+    }
+    if( NULL != params->gemm_sp_arg ) {
+        *opt = "--gemm_sp";
+        snprintf(value, n, "%s", params->gemm_sp_arg);
+        if( 0 == strcmp(params->gemm_sp_arg, "tf32") ) params->gemm_sp_tf32 = 1;
+        else if( 0 == strcmp(params->gemm_sp_arg, "fp32") ) params->gemm_sp_tf32 = 0;
+        else return "fp32 or tf32";
+    }
+    return NULL;
+}
+
+/* 0.1.0's --tensor_gemm value of the GEMM types in use, for the summary line */
+static int hicma_tensor_gemm_mask(const hicma_parsec_params_t *params)
+{
+    return HICMA_TENSOR_GEMM_FP64_FP32 | (params->gemm_sp_tf32 ? HICMA_TENSOR_GEMM_TF32 : 0)
+           | hicma_tensor_gemm_bits[params->gemm_hp];
 }
 
 static config_option_t* find_option(config_option_t *options, const char *name) {
@@ -316,7 +371,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
         {"operand_cache", "GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host)", 0, &params->operand_cache},
         {"flush_subnormals", "CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected", 0, &params->flush_subnormals},
-        {"arena_pinned_memory", "Use pinned host memory for taskpool arenas when GPUs are enabled", 3, &params->arena_pinned_memory},
+        {"arena_pinned_memory", "PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off; default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing a GPU 6% slower)", 3, &params->arena_pinned_memory},
         {"adaptive_maxrank", "In -D 6, adaptively set the maxrank used in Cholesky based on the generation", 0, &params->adaptive_maxrank},
         {"kind_of_cholesky", "Cholesky type", 0, &params->kind_of_cholesky},
         {"mesh_file", "Path to mesh file", 2, &params->mesh_file},
@@ -324,9 +379,9 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"radius", "Radius of influential nodes", 1, &params->radius},
         {"order", "No, Morton, or Hilbert ordering (0, 1, or 2, respectively)", 0, &params->order},
         {"density", "Density of sphere packing for rbf application. Use -1 for random distribution", 1, &params->density},
-        {"tensor_gemm_hp", "GPU GEMMs of the FP16 tiles, one of: 0x8=FP16 A and B, FP32 C and compute (default); 0x10=FP16 A, B, C and compute; 0x20=BF16 A and B, FP32 C and compute; 0x40=BF16 A, B and C, FP32 compute; 0x80=FP16 A, B and C, FP32 compute (TRMM only)", 0, &params->tensor_gemm_hp},
-        {"tensor_gemm_sp", "GPU GEMMs of the FP32 tiles: 0x2=FP32 (default), 0x4=TF32", 0, &params->tensor_gemm_sp},
-        {"tensor_gemm", "Both in one value (0.1.0): a --tensor_gemm_hp variant, plus 0x4 for TF32; 0x1 and 0x2 are accepted and ignored (default: 0xb). --tensor_gemm_hp and --tensor_gemm_sp override its parts", 0, &params->tensor_gemm},
+        {"gemm_hp", "GPU GEMMs of the 16-bit tiles: fp16 (FP16 A and B, FP32 C and accumulation; default), fp16_c16_acc16 (FP16 A, B and C, FP16 accumulation), bf16 (BF16 A and B, FP32 C and accumulation), bf16_c16 (BF16 A, B and C, FP32 accumulation), fp16_c16 (FP16 A, B and C, FP32 accumulation; TRMM only)", 2, &params->gemm_hp_arg},
+        {"gemm_sp", "GPU GEMMs of the FP32 tiles: fp32 (default) or tf32 (NVIDIA tensor cores)", 2, &params->gemm_sp_arg},
+        {"tensor_gemm", "0.1.0's bitmask for both: one of 0x8 (fp16), 0x10 (fp16_c16_acc16), 0x20 (bf16), 0x40 (bf16_c16) and 0x80 (fp16_c16), plus 0x4 for tf32; 0x1 and 0x2 are accepted and ignored. --gemm_hp and --gemm_sp override its parts", 0, &params->tensor_gemm},
         {"datatype_convert", "Convert datatype: 0=receiver convert always, 1=sender convert always (only in DENSE_MP_BAND), 2=adaptive", 0, &params->datatype_convert},
         {"band_size_termination", "--auto_band on CPUs: widen the dense band while the TLR operations of the next band times this factor exceed the dense ones (default 0.67); with GPUs the factor comes from the GPU/CPU performance model and this value is ignored", 1, &params->band_size_auto_tuning_termination},
         {"left_looking", "Modified left-looking Cholesky (row)", 0, &params->left_looking},
@@ -639,12 +694,14 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
         MPI_Initialized(&already_initialized);
         if (!already_initialized) {
             int provided;
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-            /* GPU runs allocate host tiles with hipHostMalloc, which Cray
-             * MPICH's intra-node single copy (process_vm_readv) cannot read
-             * without its GPU support: the first transfer of a multi-rank GPU
-             * run on Frontier aborted ("Bad address"). Use its copy through
-             * shared memory then, unless the user chose a mode. */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+            /* GPU runs allocate host tiles with hipHostMalloc or
+             * cudaMallocHost, mappings of the GPU driver that Cray MPICH's
+             * intra-node single copy (process_vm_readv) cannot read without
+             * its GPU support: the first transfer of a multi-rank GPU run on
+             * Frontier (HIP) aborted ("Bad address"). Use its copy through
+             * shared memory then, unless the user chose a mode. No Cray system
+             * with NVIDIA GPUs was tested. */
             {
                 const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
                 char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
@@ -754,7 +811,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->fp_env_saved = 0;
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
-    params->arena_pinned_memory = 0;         // Use the default arena allocator unless explicitly enabled
+    params->arena_pinned_memory = -1;        // Pinned arena buffers: -1 automatic (hicma_parsec_setup_parsec)
     params->lookahead = -1;                 // Lookahead depth (auto-tuned based on band_size_dense)
     params->trmm_window = -1;               // TRMM soft A-panel lookahead (-1 = topology-aware automatic value)
     
@@ -789,13 +846,15 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->genmaxrank = 0;                 // Maximum rank for generation (defaults to IPARAM_MAX_RANK)
     params->compmaxrank = 0;                // Maximum rank for computation (defaults to IPARAM_MAX_RANK)
     params->density = 0.0;                  // Matrix density (0.0 = dense, >0 = sparse with given density)
-    params->sparse = 0;                     // Sparse computation flag (0 = dense, 1 = band, 2 = diamond)
+    params->sparse = NOT_SPARSE;            // NOT_SPARSE, SPARSE_NORMAL or SPARSE_BALANCE
     params->adaptive_maxrank = 0;           // Disable adaptive maximum rank (0=disabled, >0=enabled)
     
     // GPU and tensor computation settings - control GPU acceleration
-    params->tensor_gemm = MASK_FP64 | MASK_FP32 | MASK_TF16_A16_B16_C32_OP32; // GPU GEMM variants (MASK_*)
-    params->tensor_gemm_sp = -1;    // --tensor_gemm_sp, unset
-    params->tensor_gemm_hp = -1;    // --tensor_gemm_hp, unset
+    params->gemm_hp = HICMA_GEMM_HP_FP16;   // GPU GEMMs of the 16-bit tiles (--gemm_hp)
+    params->gemm_sp_tf32 = 0;               // GPU GEMMs of the FP32 tiles in FP32 (--gemm_sp)
+    params->gemm_hp_arg = NULL;
+    params->gemm_sp_arg = NULL;
+    params->tensor_gemm = -1;               // --tensor_gemm (0.1.0), unset
     params->datatype_convert = 0;           // Disable datatype conversion on sender side (0=receiver, 1=sender, 2=adaptive)
     params->fixedrk = 0;                    // Disable fixed rank computation (0=adaptive, >0=fixed rank)
     params->band_size_auto_tuning_termination = FLUCTUATION; // Auto-tuning termination criterion
@@ -838,36 +897,24 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
         exit(1);
     }
 
-    /* GPU GEMM variants (hicma_parsec_internal.h), for every driver:
-     * --tensor_gemm_sp and --tensor_gemm_hp set the FP32 and the FP16 part of
-     * --tensor_gemm, which must then name exactly one FP16 variant.
-     * hicma_parsec_params_check refuses what the chosen Cholesky lacks. */
+    /* GPU GEMM types (hicma_parsec_internal.h), for every driver;
+     * hicma_parsec_params_check refuses what the chosen Cholesky lacks */
     {
-        const char *opt = NULL, *error = NULL;
-        int value = 0;
-        if( params->tensor_gemm_sp >= 0 && MASK_FP32 != params->tensor_gemm_sp && MASK_TF32 != params->tensor_gemm_sp ) {
-            opt = "--tensor_gemm_sp"; value = params->tensor_gemm_sp; error = "0x2 (FP32) or 0x4 (TF32)";
-        } else if( params->tensor_gemm_hp >= 0 && !is_fp16_gemm_variant(params->tensor_gemm_hp) ) {
-            opt = "--tensor_gemm_hp"; value = params->tensor_gemm_hp; error = "one of 0x8, 0x10, 0x20, 0x40 and 0x80";
-        } else {
-            if( params->tensor_gemm_sp >= 0 )
-                params->tensor_gemm = (params->tensor_gemm & ~(MASK_FP32 | MASK_TF32)) | params->tensor_gemm_sp;
-            if( params->tensor_gemm_hp >= 0 )
-                params->tensor_gemm = (params->tensor_gemm & ~MASK_ONLY_FP16) | params->tensor_gemm_hp;
-            if( (params->tensor_gemm & ~0xFF) || !is_fp16_gemm_variant(HICMA_FP16_GEMM(params)) ) {
-                opt = "--tensor_gemm"; value = params->tensor_gemm;
-                error = "give exactly one FP16 GEMM variant (0x8, 0x10, 0x20, 0x40 or 0x80), optionally with 0x4 (TF32)";
-            }
-        }
+        const char *opt = NULL;
+        char value[64];
+        const char *error = hicma_gemm_types_set(params, &opt, value, sizeof(value));
         if( NULL != error ) {
             if( 0 == params->rank )
-                fprintf(stderr, RED "%s 0x%x: %s\n" RESET, opt, value, error);
+                fprintf(stderr, RED "%s %s: %s\n" RESET, opt, value, error);
             exit(1);
         }
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
         /* AMD GPUs have no TF32: the FP32 GEMMs stay in FP32 */
-        if( (params->tensor_gemm & MASK_TF32) && params->gpus > 0 && 0 == params->rank )
-            fprintf(stderr, YEL "TF32 (0x4) is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET);
+        if( params->gemm_sp_tf32 ) {
+            if( params->gpus > 0 && 0 == params->rank )
+                fprintf(stderr, YEL "TF32 is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET);
+            params->gemm_sp_tf32 = 0;
+        }
 #endif
     }
 
@@ -1360,16 +1407,25 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
         }
     }
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    /* PaRSEC's arena buffers (received tiles, new and temporary tiles, host
+     * copies) in pinned memory, like the matrix tiles (--arena_pinned_memory).
+     * HIP pins the pages of a pageable source for each copy
+     * (KernelBlitManager::writeBuffer, addPinnedMem), and with two GPUs in a
+     * process such copies made a GPU fault on the host pages ("Memory access
+     * fault ... Page not present"; ROCm 6.3.2, two Radeon VIIs, at nearly
+     * every run of the runtime decisions on two nodes): there they are pinned
+     * by default. Not on CUDA: on an A100 at N = 32768 pinned arenas changed
+     * nothing with one process and made two processes sharing the GPU 6 %
+     * slower (FP64 and kind 5). */
+    if( params->arena_pinned_memory < 0 ) {
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* A hipMemcpyAsync from pageable host memory has the HIP runtime pin the
-     * pages for the copy (KernelBlitManager::writeBuffer, addPinnedMem). With
-     * two GPUs in a process such copies made a GPU fault on the host pages
-     * ("Memory access fault ... Page not present"; ROCm 6.3.2, two Radeon
-     * VIIs): at nearly every run of the runtime decisions on two nodes, and
-     * rarely on one. The pageable sources are arena buffers: received tiles,
-     * new and temporary tiles, host copies. The tiles are pinned already and
-     * PaRSEC pins the matrices it registers, so pin the arenas too. */
-    if( params->gpus > 1 )
+        params->arena_pinned_memory = params->gpus > 1;
+#else
+        params->arena_pinned_memory = 0;
+#endif
+    }
+    if( params->gpus > 0 && params->arena_pinned_memory )
         hicma_parsec_arenas_pin_all();
 #endif
 
@@ -1473,8 +1529,9 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* Kinds 1-4 have CUDA bodies only (no type=HIP body in their JDFs): on HIP
-     * every task would run on the CPU although --gpus asks for GPUs. */
+    /* Kinds 1-4 have CUDA bodies only (no type=HIP body in their JDFs): a CUDA
+     * build runs them on its GPUs, but on HIP every task would run on the CPU
+     * although --gpus asks for GPUs. */
     if( params->gpus > 0
         && (DENSE_TLR_MP == params->kind_of_cholesky || DENSE_TLR_DP == params->kind_of_cholesky
             || DENSE_MP_BAND == params->kind_of_cholesky || DENSE_SP_HP_BAND == params->kind_of_cholesky) ) {
@@ -1707,9 +1764,6 @@ int hicma_parsec_params_init(hicma_parsec_params_t *params, char **argv)
     // Data type conversion decisions
     params->decisions_send = (uint16_t *)calloc(params->NT * params->NT, sizeof(uint16_t));
 
-    // GPU GEMM type decisions
-    params->decisions_gemm_gpu = (uint16_t *)calloc(params->NT * params->NT, sizeof(uint16_t));
-
     /* ===========================================
      * Allocate norm tracking arrays
      * =========================================== */
@@ -1830,8 +1884,9 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
         printf("band_size_dist= %d band_size_dense_dp:%d band_size_dense_sp:%d band_size_dense_hp: %d band_size_dense: %d band_size_low_rank_dp:%d NT= %d band_p= %d\n", params->band_size_dist, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_dense_hp, params->band_size_dense, params->band_size_low_rank_dp, params->NT, params->band_p);
         printf("band_size_auto_tuning_termination= %lf band_size_dense_gpu_memory_max= %d exe_file_path= %s\n", params->band_size_auto_tuning_termination, params->band_size_dense_gpu_memory_max, params->exe_file_path);
         printf("max_rank=%d gen=%d comp=%d\n", params->maxrank, params->genmaxrank, params->compmaxrank);
-        printf("auto_band=%d sparse=%d kind_of_cholesky=%d tensor_gemm=%d datatype_convert=%d left_looking=%d stochastic_rounding=%d\n",
-               params->auto_band, params->sparse, params->kind_of_cholesky, params->tensor_gemm,
+        printf("auto_band=%d sparse=%d kind_of_cholesky=%d gemm_hp=%s gemm_sp=%s datatype_convert=%d left_looking=%d stochastic_rounding=%d\n",
+               params->auto_band, params->sparse, params->kind_of_cholesky, hicma_gemm_hp_name(params->gemm_hp),
+               params->gemm_sp_tf32 ? "tf32" : "fp32",
                params->datatype_convert, params->left_looking, params->enable_stochastic_rounding);
         printf("fp8= %d fp8_enabled= %d fp8_scaling= %d operand_cache= %d flush_subnormals= %d\n", params->fp8, params->fp8_enabled, params->fp8_scaling, params->operand_cache, params->flush_subnormals);
         if( 6 == params->kind_of_problem) printf("mesh_file=%s, rbf_kernel=%d, numobj=%d, order=%d, radius=%f, density=%f\n", params->mesh_file, params->rbf_kernel, params->numobj, params->order, params->radius, params->density);
@@ -1883,7 +1938,7 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lf %lf %lf %lf %lf %lf    ", params->time_starsh, params->time_hicma, params->time_analysis, params->time_opt_band, params->time_regenerate, params->time_reorder);
         printf("%le %le %le %le %le ", (double)params->total_flops, (double)params->total_band, (double)params->total_offband, (double)params->total_path, (double)params->total_offpath);
         printf("%lf %lf %d  ", (double)params->total_band/params->total_offband, (double)params->total_path/params->total_offpath, params->kind_of_cholesky);
-        printf("%d %d %d %d %d %d %lf    ", params->gpus, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_low_rank_dp, params->tensor_gemm, params->datatype_convert, params->band_size_auto_tuning_termination ); 
+        printf("%d %d %d %d %d %d %lf    ", params->gpus, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_low_rank_dp, hicma_tensor_gemm_mask(params), params->datatype_convert, params->band_size_auto_tuning_termination ); 
         printf("%d %d %d    ", params->band_size_dense_gpu_memory_max, params->band_size_dense_gpu_balance_max, params->band_size_dense_gpu_time_max ); 
         printf("%.0lf %.0lf %.0lf %.0lf %.0lf %.0lf   ", params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp ); 
         printf("%d %d %d %d    ", params->kind_of_cholesky, params->adaptive_decision, params->adaptive_memory, params->adaptive_maxrank ); 
@@ -2286,13 +2341,13 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
      * =========================================== */
     
     // Configure Cholesky type based on sparsity level
-    if( 1 == params->sparse ) {
+    if( SPARSE_NORMAL == params->sparse ) {
         // General sparse TLR double precision
         params->kind_of_cholesky = SPARSE_TLR_DP_GENERAL;
         if( params->rank == 0 ) {
             fprintf(stderr, RED "params->kind_of_cholesky is set to SPARSE_TLR_DP_GENERAL\n" RESET);
         }
-    } else if( params->sparse > 1 ) {
+    } else if( params->sparse >= SPARSE_BALANCE ) {
         // Balanced sparse TLR double precision
         params->kind_of_cholesky = SPARSE_TLR_DP_BALANCE;
         if( params->rank == 0 ) {
@@ -2526,27 +2581,27 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         exit(1);
     }
 
-    /* GPU GEMM variants (the value is checked in parse_arguments): refuse
-     * what the chosen path does not implement. BF16 is in the dense FP16 GEMM
-     * only, not in the low-rank GEMMs or the kind-3 band kernel, and it cannot
-     * read the FP16 tiles that --datatype_convert 2 sends; the run-time
-     * decision GEMM computes FP16 GEMMs with FP32 C (0x8); 0x80 is the TRMM's
-     * (hicma_parsec_potrf refuses it). */
+    /* GPU GEMM types (parse_arguments checks the names): refuse what the
+     * chosen path does not implement. BF16 is in the dense 16-bit GEMM only,
+     * not in the low-rank GEMMs or the kind-3 band kernel, and it cannot read
+     * the FP16 tiles that --datatype_convert 2 sends; the run-time decision
+     * GEMM keeps C in FP32 (fp16); fp16_c16 is the TRMM's (hicma_parsec_potrf
+     * refuses it). */
     {
-        const int v = HICMA_FP16_GEMM(params);
+        const hicma_gemm_hp_t t = params->gemm_hp;
         const char *error = NULL;
-        if( (MASK_BF16_A16_B16_C32_OP32 == v || MASK_BF16_A16_B16_C16_OP16 == v)
+        if( hicma_gemm_hp_is_bf16(t)
             && (params->auto_band || params->band_size_dense < params->NT || params->sparse
                 || DENSE_MP_BAND == params->kind_of_cholesky || ADAPTIVE_CONVERT == params->datatype_convert) ) {
             error = "BF16 needs every tile dense (--band_dense >= NT, no --auto_band or --sparse), "
                     "a kind other than 3, and no --datatype_convert 2";
         } else if( params->adaptive_decision_runtime && DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky
-                   && MASK_TF16_A16_B16_C32_OP32 != v ) {
-            error = "the run-time decisions (--adaptive_decision_runtime) compute FP16 GEMMs with FP32 C: 0x8 only";
+                   && HICMA_GEMM_HP_FP16 != t ) {
+            error = "the run-time decisions (--adaptive_decision_runtime) keep C in FP32: fp16 only";
         }
         if( NULL != error ) {
             if( 0 == params->rank )
-                fprintf(stderr, RED "--tensor_gemm 0x%x: %s\n" RESET, params->tensor_gemm, error);
+                fprintf(stderr, RED "--gemm_hp %s: %s\n" RESET, hicma_gemm_hp_name(t), error);
             exit(1);
         }
     }
@@ -2716,7 +2771,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)parsec_datadist_getsizeoftype(data->dcAr.off_band.super.mtype));
 
     /* Init two_dim_block_cyclic_band_t structure */
-    if( (auto_band || band_size_dense > 1) && 0 == sparse && band_size_dist )
+    if( (auto_band || band_size_dense > 1) && NOT_SPARSE == sparse && band_size_dist )
         hicma_parsec_parsec_matrix_sym_block_cyclic_band_init( &data->dcAr, nodes, rank, band_size_dist );
     else
         parsec_matrix_sym_block_cyclic_band_init( &data->dcAr, nodes, rank, band_size_dist );
@@ -2761,7 +2816,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcFake, "dcFake");
 
     /* Init two_dim_block_cyclic_band_t structure */
-    if( (auto_band || band_size_dense > 1) && 0 == sparse && band_size_dist ) {
+    if( (auto_band || band_size_dense > 1) && NOT_SPARSE == sparse && band_size_dist ) {
         hicma_parsec_parsec_matrix_sym_block_cyclic_band_init( &data->dcA, nodes, rank, band_size_dist );
         hicma_parsec_parsec_matrix_sym_block_cyclic_band_init( &data->dcRank, nodes, rank, band_size_dist );
     } else {
@@ -2970,7 +3025,7 @@ int hicma_parsec_reorder_gemm( parsec_context_t *parsec,
             rank, 1, NT, band_size_dense, NT*NT, 0, 0,
             band_size_dist, NT*NT, band_p, nodes/band_p,
             1, 1, 0, 0);
-    if( (params->auto_band || band_size_dense > 1) && 0 == params->sparse )
+    if( (params->auto_band || band_size_dense > 1) && NOT_SPARSE == params->sparse )
         hicma_parsec_parsec_matrix_sym_block_cyclic_band_init( &data->dcReorder, nodes, rank, band_size_dense );
     else
         parsec_matrix_sym_block_cyclic_band_init( &data->dcReorder, nodes, rank, band_size_dense );
@@ -3179,7 +3234,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
 
     /* dcRank */
 #if PRINT_RANK
-    if( 0 == params->sparse ) parsec_band_free_memory(parsec, (parsec_tiled_matrix_t *)&data->dcRank, params, FREE_OFFBAND_MEMORY);
+    if( NOT_SPARSE == params->sparse ) parsec_band_free_memory(parsec, (parsec_tiled_matrix_t *)&data->dcRank, params, FREE_OFFBAND_MEMORY);
 #endif
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcRank );
     parsec_tiled_matrix_destroy( &data->dcRank.band.super );
@@ -3262,7 +3317,8 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     free( params->tile_host_bytes );
     free( params->decisions_storage_final );
     free( params->decisions_send);
-    free( params->decisions_gemm_gpu);
+    free( params->gemm_hp_arg );
+    free( params->gemm_sp_arg );
     free( params->decisionsB );
     free( params->norm_tile );
     free( params->norm_tileB );

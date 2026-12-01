@@ -540,7 +540,8 @@ free_parameters:
     free(params.gather_time_tmp);
     free(params.decisions);
     free(params.decisions_send);
-    free(params.decisions_gemm_gpu);
+    free(params.gemm_hp_arg);
+    free(params.gemm_sp_arg);
     free(params.decisionsB);
     free(params.norm_tile);
     free(params.norm_tileB);

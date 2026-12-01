@@ -71,9 +71,9 @@ hicma_parsec_trmm_New( dplasma_enum_t side,  dplasma_enum_t uplo,
 
     /* The TRMM's FP16 GEMMs have FP16 operands; C is FP32 with
      * --accumulation_fp32 and FP16 otherwise, computed in FP16 except with
-     * --tensor_gemm 0x80 */
-    if (HICMA_FP16_GEMM(params) & (MASK_BF16_A16_B16_C32_OP32 | MASK_BF16_A16_B16_C16_OP16)) {
-        dplasma_error("hicma_parsec_trmm_New", "--tensor_gemm BF16 variants (0x20, 0x40) are not supported by the TRMM");
+     * --gemm_hp fp16_c16 */
+    if (hicma_gemm_hp_is_bf16(params->gemm_hp)) {
+        dplasma_error("hicma_parsec_trmm_New", "--gemm_hp bf16 and bf16_c16 are not supported by the TRMM");
         return NULL;
     }
 

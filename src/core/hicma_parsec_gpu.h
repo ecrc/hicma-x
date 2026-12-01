@@ -214,7 +214,7 @@ void hicma_parsec_find_cuda_devices( int **dev_index, int *nb);
  * ============================================================================ */
 
 /* cuBLAS reads alpha and beta in the compute precision: half for
- * CUBLAS_COMPUTE_16F (--tensor_gemm 0x10), float otherwise. A float read as
+ * CUBLAS_COMPUTE_16F (--gemm_hp fp16_c16_acc16), float otherwise. A float read as
  * half is 0 (the low bytes of 1.0f and -1.0f), so passing &float with FP16
  * compute silently dropped every update. hbuf is a char buffer of the caller. */
 #define HICMA_GEMM_SCALAR(compute16, fvar, hbuf) \

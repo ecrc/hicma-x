@@ -39,7 +39,7 @@ fi
 HIP_BUILD=0; GPU_MCA=device_cuda
 grep -q '^HICMA_PARSEC_HAVE_HIP:BOOL=ON' CMakeCache.txt 2> /dev/null && { HIP_BUILD=1; GPU_MCA=device_hip; }
 # AMD gfx90a flushes FP16 subnormals: the adaptive dense GPU cases use BF16 there (as CTest)
-HPV=""; [ "$HIP_BUILD" -eq 1 ] && HPV="--tensor_gemm_hp 0x20"
+HPV=""; [ "$HIP_BUILD" -eq 1 ] && HPV="--gemm_hp bf16"
 run() { # name, np, cmd...
   local name=$1; local np=$2; shift 2
   local log=$LOGD/$name.log
@@ -115,7 +115,7 @@ if [ "$HIP_BUILD" -eq 0 ]; then
 run gpu_band_k3_hp          1 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check 1 --check_tol 1e-5 --verbose 2
 run gpu_band_k3_hp_sender   1 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check 1 --check_tol 1e-5 --verbose 2
 run gpu_band_k4_hp          1 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --kind_of_cholesky 4 --band_dense_sp 4 --check 1 --check_tol 1e-5 --verbose 2
-run gpu_band_k3_fp16acc    1 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --tensor_gemm 0x10 --check 1 --check_tol 1e-4 --verbose 2
+run gpu_band_k3_fp16acc    1 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check 1 --check_tol 1e-4 --verbose 2
 fi
 run gpu_dense_k5_fp64_np2   2 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --check 1 --verbose 2 -- --mca ${GPU_MCA}_memory_use 30
 run gpu_runtime_k10_np2     2 $P --N 8192 --NB 1024 --kind_of_problem 2 --gpus 1 --adaptive_decision_runtime 1 --check_tol 1e-7 --check 1 --verbose 2 -- --mca ${GPU_MCA}_memory_use 30

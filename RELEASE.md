@@ -69,19 +69,19 @@ GSL optional (Matérn kernels).
 - AMD GPUs (gfx90a: MI210, MI250X) flush FP16 subnormals (|x| < 6.1e-5) to
   zero in their FP16 GEMMs, and adaptive decisions put small entries in FP16:
   an adaptive kind-5 run at N=30720 gave 1.0e-5 for `--fixedacc 1e-8`. Pass
-  `--tensor_gemm_hp 0x20` (BF16, FP32's exponent range; 1.2e-8) on these GPUs
+  `--gemm_hp bf16` (BF16, FP32's exponent range; 1.2e-8) on these GPUs
   when every tile is dense; HIP runs that use FP16 tiles say so at start-up.
   gfx906 (Radeon VII) keeps FP16 subnormals and has no BF16 hardware (BF16
   GEMMs made an adaptive kind-5 run 6x slower): keep FP16 there, and no note
   is printed.
   The run-time decision (kind 10) scales its FP16 operands and is not
-  affected. Low-rank (TLR) layouts have no BF16 variant and keep FP16.
+  affected. Low-rank (TLR) layouts have no BF16 GEMMs and keep FP16.
   Kind 3 with a half-precision band runs on GPUs only (the CPU bodies have no
   half path; without GPUs the single-precision band is widened to the matrix).
 - `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the
   TRMM, not for kinds 8, 9 and 10.
-- `--tensor_gemm` variants other than 0x8 are not implemented on every path
-  (`TESTS.md`, "GPU GEMM variants"); `--datatype_convert 2` needs GPUs.
+- `--gemm_hp` types other than `fp16` are not implemented on every path
+  (`TESTS.md`, "GPU GEMM types"); `--datatype_convert 2` needs GPUs.
 - A static FP8 band near the diagonal can make the matrix indefinite (the
   factorization reports `info` > 0; with low-rank tiles HCORE aborts on the
   NaNs). Keep it away from the diagonal or use `--adaptive_decision`.
@@ -113,7 +113,7 @@ counts as before (chapter 3).
 
 ### Upgrading from 0.1.0
 
-- With a BF16 GEMM variant (`--tensor_gemm_hp 0x20` or `0x40`) the adaptive
+- With BF16 GEMMs (`--gemm_hp bf16` or `bf16_c16`) the adaptive
   decisions use BF16's epsilon instead of FP16's, so fewer tiles go to BF16
   and `--fixedacc` is met; such runs differ from 0.1.0 and earlier 0.2.0
   snapshots.
@@ -175,22 +175,30 @@ counts as before (chapter 3).
   cores or fewer, or starts more worker threads than it has cores.
 - `--left_looking` < 0 and BF16 GEMMs with low-rank tiles exit with status 1
   (they exited 0).
-- New `--tensor_gemm_hp` (GPU GEMM variant of the FP16 tiles) and
-  `--tensor_gemm_sp` (FP32 or TF32). `--tensor_gemm` sets both: one FP16
-  variant (0x8, 0x10, 0x20, 0x40 or 0x80), plus 0x4 for TF32; 0x1 and 0x2
-  are accepted and ignored, so the values 0.1.0 handled correctly keep their
-  meaning, except with `--adaptive_decision` (below). Refused
-  at start-up: no variant or several (0.1.0 gave wrong results in kind 3 and
+- New `--gemm_hp` (the GPU GEMMs of the 16-bit tiles, by name: `fp16`,
+  `fp16_c16_acc16`, `bf16`, `bf16_c16`, `fp16_c16`) and `--gemm_sp` (`fp32`
+  or `tf32`). 0.1.0's `--tensor_gemm` bitmask is still accepted: one 16-bit
+  type (0x8, 0x10, 0x20, 0x40 or 0x80, in that order), plus 0x4 for TF32; 0x1
+  and 0x2 are accepted and ignored, so the values 0.1.0 handled correctly keep
+  their meaning, except with `--adaptive_decision` (below). Refused at
+  start-up: no 16-bit type or several (0.1.0 gave wrong results in kind 3 and
   aborted mid-run in kind 5), BF16 with low-rank tiles or in kind 3 (wrong
-  results), a variant other than 0x8 with `--adaptive_decision_runtime`
-  (ignored before), 0x80
-  in the Cholesky (exited 0 without factorizing), BF16 in the TRMM.
-  `--adaptive_decision` uses the chosen variant and TF32; it always used 0x8
-  without TF32, and with 0x10 its dense and low-rank GEMMs disagreed on the
-  type of C (NaNs, then a crash). The TRMM drivers now read
-  `--tensor_gemm_hp` and check the value too. Also refused: BF16 with
-  `--datatype_convert 2` (wrong results), and 0x10 when a low-rank tile has
-  rank 0.
+  results), a type other than `fp16` with `--adaptive_decision_runtime`
+  (ignored before), `fp16_c16` in the Cholesky (exited 0 without factorizing),
+  BF16 in the TRMM. `--adaptive_decision` uses the chosen type and TF32; it
+  always used `fp16` without TF32, and with `fp16_c16_acc16` its dense and
+  low-rank GEMMs disagreed on the type of C (NaNs, then a crash). The TRMM
+  drivers now read `--gemm_hp` and check it too. Also refused: BF16 with
+  `--datatype_convert 2` (wrong results), and `fp16_c16_acc16` when a
+  low-rank tile has rank 0.
+- Each GPU's BLAS and solver handles and the conversion kernels are set up
+  before the first factorization: its time no longer includes them (on an
+  A100 at N = 32768 the first factorization of kind 5 at 1e-4 took 0.84 s
+  instead of 0.64 s, and of kind 10 at 1e-3 0.78 s instead of 0.55 s).
+- `--arena_pinned_memory` takes a value and has a default: PaRSEC's arena
+  buffers are pinned in HIP processes with two or more GPUs, where pageable
+  ones made the GPUs fault, and not otherwise (on CUDA, pinned arenas made two
+  processes sharing an A100 6 % slower).
 - GPU runs of kinds 1 and 5 with a static FP16 band and low-rank tiles
   (`--band_dense_sp` < `--band_dense` < NT) return correct results; 0.1.0
   gave wrong results (residuals 10 to 59) or crashed. So do kind-8 runs with

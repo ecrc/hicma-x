@@ -173,7 +173,7 @@ int hicma_parsec_sparse_analysis_trsm_syrk(  parsec_tiled_matrix_t *A,
     hicma_parsec_sparse_analysis_trsm_syrk_init( analysis, rank_array, NT );
 
     /* Early return for dense matrices - only basic rank info is needed for checks */
-    if( sparse < 1 )
+    if( sparse < SPARSE_NORMAL )
         return 0;
 
     /* Allocate memory for TRSM distribution analysis */
@@ -199,7 +199,7 @@ int hicma_parsec_sparse_analysis_trsm_syrk(  parsec_tiled_matrix_t *A,
     analysis->total_syrk_num = (unsigned long int)0;
 
     /* Early return if advanced workload balancing is not needed */ 
-    if( sparse < 2 )
+    if( sparse < SPARSE_BALANCE )
         return 0;
 
     /* Main analysis loop: iterate through each panel factorization step */
@@ -309,8 +309,8 @@ int hicma_parsec_sparse_analysis_gemm( parsec_tiled_matrix_t *A,
     /* Main analysis loop: iterate through each panel factorization step */
     for(k = 0; k < NT-1; k++) {
 
-        /* Handle basic sparse case (sparse < 2) */
-        if( sparse < 2 ) {
+        /* Handle basic sparse case (sparse < SPARSE_BALANCE) */
+        if( sparse < SPARSE_BALANCE ) {
             /* Analyze TRSM and SYRK operations for current panel */
             DATATYPE_ANALYSIS trsm_num_tmp = 0;
             for(int m = k+1; m < NT; m++) {
@@ -530,7 +530,7 @@ void hicma_parsec_sparse_analysis_free( parsec_tiled_matrix_t *A,
     }
 
     /* Early return for dense matrices - only basic rank info was allocated */
-    if( sparse < 1 )
+    if( sparse < SPARSE_NORMAL )
         return;
 
     /* Free TRSM analysis structures */
@@ -916,7 +916,7 @@ int hicma_parsec_sparse_nb_tasks( parsec_tiled_matrix_t *A,
         /* Iterate the initial rank distribution for TRSM_READ and GEMM_READ */
         for(int mi = 0; mi < analysis->trsm_num_initial[n]; mi++) {
             int m = analysis->trsm_initial[n][mi];
-            if( sparse > 1 ) {
+            if( sparse >= SPARSE_BALANCE ) {
                 if( rank == A->super.rank_of(&A->super, m, n) ) {
                     /* TRSM READ */
                     *nb_local_tasks += 1;
@@ -925,13 +925,13 @@ int hicma_parsec_sparse_nb_tasks( parsec_tiled_matrix_t *A,
                     if( m != 1 && n != 0 )
                         *nb_local_tasks += 1;
                 }
-            } /* if sparse > 1 */
+            } /* if sparse >= SPARSE_BALANCE */
         }
 
         /* Iterate the final rank distribution */
         for(int mi = 0; mi < analysis->trsm_num[n]; mi++) {
             int m = analysis->trsm[n][mi];
-            if( sparse < 2 ) {
+            if( sparse < SPARSE_BALANCE ) {
                 if( rank == A->super.rank_of(&A->super, m, n) ) {
                     /* TRSM */
                     *nb_local_tasks += 1; 
@@ -953,7 +953,7 @@ int hicma_parsec_sparse_nb_tasks( parsec_tiled_matrix_t *A,
                     if( 0 != analysis->final_rank[n*NT+m] )
                         *nb_local_tasks += 1;
                 }
-            } /* if sparse < 2 */
+            } /* if sparse < SPARSE_BALANCE */
         }
     }
 

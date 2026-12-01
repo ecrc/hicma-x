@@ -69,7 +69,7 @@ int main(int argc, char **argv)
      * buffers and the run crashes), so only one run is done. */
     int regenerate = params.nruns > 1
                      && params.band_size_dense >= params.NT && 0 == params.auto_band
-                     && !params.adaptive_memory && !params.check && 0 == params.sparse;
+                     && !params.adaptive_memory && !params.check && NOT_SPARSE == params.sparse;
     if (params.nruns > 1 && !regenerate) {
         if (0 == params.rank)
             fprintf(stderr, "Warning: --nruns %d needs the dense layout (--band_dense >= NT) without --check, "

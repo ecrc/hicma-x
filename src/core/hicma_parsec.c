@@ -296,7 +296,7 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
      * inputs (|x| < 6.1e-5) to zero, and FP16 tiles are chosen for their small
      * entries: at N=30720 the FP16 tiles of an adaptive kind-5 run gave
      * ||LL^T-A||/||A|| = 1.0e-5 for --fixedacc 1e-8, the same tiles in BF16
-     * (FP32's exponent range) 1.2e-8. --tensor_gemm chooses; say so when the
+     * (FP32's exponent range) 1.2e-8. --gemm_hp chooses; say so when the
      * decisions produced FP16 tiles. The run-time decision (kind 10) scales its
      * FP16 operands and is not concerned. gfx906 (Radeon VII, MI50/60), which
      * has no matrix cores, keeps FP16 subnormals in rocBLAS's FP16 GEMMs (FP32
@@ -308,7 +308,7 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
         && 0 == strncmp(prop.gcnArchName, "gfx906", 6) )
         fp16_flushes = 0;
     if( fp16_flushes && params->gpus > 0 && 0 == params->rank && !params->adaptive_decision_runtime
-        && (MASK_TF16_A16_B16_C32_OP32 == HICMA_FP16_GEMM(params) || MASK_TF16_A16_B16_C16_OP16 == HICMA_FP16_GEMM(params)) ) {
+        && !hicma_gemm_hp_is_bf16(params->gemm_hp) ) {
         const int NT = params->NT;
         int nb_hp = 0;
         for( int k = 0; k < NT; k++ )
@@ -316,15 +316,15 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
                 nb_hp += DENSE_HP == params->decisions[k*NT+m];
         if( nb_hp > 0 )
             fprintf(stderr, YEL "%d FP16 tiles on an AMD GPU, whose FP16 GEMMs flush entries below 6.1e-5 to zero: "
-                    "they can lose accuracy; --tensor_gemm_hp 0x20 (BF16) avoids it when every tile is dense\n" RESET, nb_hp);
+                    "they can lose accuracy; --gemm_hp bf16 avoids it when every tile is dense\n" RESET, nb_hp);
     }
 #endif
 
-    /* Step 10b: with FP16 C (--tensor_gemm_hp 0x10) a dense FP16 tile goes to
+    /* Step 10b: with FP16 C (--gemm_hp fp16_c16_acc16) a dense FP16 tile goes to
      * FP16 at its first update and back at its last, which a rank-0 low-rank
      * operand skips: refuse it on GPUs when a low-rank tile has rank 0 (the
      * decisions are final and the same on every rank) */
-    if( params->gpus > 0 && 0 == params->iminrk && MASK_TF16_A16_B16_C16_OP16 == HICMA_FP16_GEMM(params)
+    if( params->gpus > 0 && 0 == params->iminrk && HICMA_GEMM_HP_FP16_C16_ACC16 == params->gemm_hp
         && (params->band_size_dense < params->NT || params->auto_band) ) {
         const int NT = params->NT;
         int has_lr = 0, has_hp = 0;
@@ -337,7 +337,7 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
         if( has_lr && has_hp ) {
             if( 0 == params->rank )
                 fprintf(stderr, RED "a low-rank tile has rank 0, which skips the FP16 conversion of C under "
-                        "--tensor_gemm_hp 0x10: use 0x8\n" RESET);
+                        "--gemm_hp fp16_c16_acc16: use fp16\n" RESET);
             exit(1);
         }
     }
@@ -429,9 +429,9 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
      * FP16 Cholesky GEMM aborts on it (hicma_parsec_core.c). An invalid
      * parameter, like those hicma_parsec_init rejects: the drivers ignored the
      * former return value and exited 0 without a factorization. */
-    if( MASK_TF16_A16_B16_C16_OP32 == HICMA_FP16_GEMM(params) ) {
+    if( HICMA_GEMM_HP_FP16_C16 == params->gemm_hp ) {
         if( 0 == params->rank ) {
-            fprintf(stderr, RED "--tensor_gemm 0x80 (FP16 C, FP32 accumulation) is supported by the TRMM only, "
+            fprintf(stderr, RED "--gemm_hp fp16_c16 (FP16 C, FP32 accumulation) is supported by the TRMM only, "
                     "not by the Cholesky GEMMs\n" RESET);
         }
         exit(1);
@@ -770,7 +770,7 @@ int hicma_parsec_matrix_post_analysis( parsec_context_t *parsec,
 #if PRINT_RANK > 1
     /* Print detailed rank information for debugging */
     SYNC_TIME_START();
-    if( 0 == params->sparse && DENSE_TLR_DP == params->kind_of_cholesky ) {
+    if( NOT_SPARSE == params->sparse && DENSE_TLR_DP == params->kind_of_cholesky ) {
         hicma_parsec_rank_print(parsec, (parsec_tiled_matrix_t*)&data->dcRank, params->band_size_dense);
     }
     SYNC_TIME_PRINT(params->rank, ("Rank print\n"));

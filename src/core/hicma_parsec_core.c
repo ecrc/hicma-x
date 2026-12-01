@@ -175,17 +175,6 @@ static void *hicma_parsec_pinned_memory_allocate(size_t size)
     return ptr;
 }
 
-static void hicma_parsec_pinned_memory_free(void *ptr)
-{
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-    cudaFreeHost(ptr);
-#elif defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    hipHostFree(ptr);
-#else
-    free(ptr);
-#endif
-}
-
 void hicma_parsec_host_tile_free(void *ptr, int gpus)
 {
     if( NULL == ptr ) {
@@ -221,7 +210,7 @@ void hicma_parsec_host_tile_free(void *ptr, int gpus)
     free(ptr);
 }
 
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 static void *hicma_parsec_data_allocate_pinned(size_t size)
 {
     void *ptr = hicma_parsec_pinned_memory_allocate(size);
@@ -236,26 +225,13 @@ static void hicma_parsec_data_free_pinned(void *ptr)
 
 void hicma_parsec_arenas_pin_all(void)
 {
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     /* Arenas constructed before this keep the malloc/free pair they were
      * built with. The data collections are not concerned: PaRSEC registers
      * (pins) those itself, and cannot register memory that is already pinned. */
     parsec_arena_data_allocate = hicma_parsec_data_allocate_pinned;
     parsec_arena_data_free = hicma_parsec_data_free_pinned;
 #endif
-}
-
-void hicma_parsec_arenas_use_pinned_memory(parsec_arena_datatype_t *arenas,
-                                           int arena_count)
-{
-    for( int i = 0; i < arena_count; i++ ) {
-        parsec_arena_t *arena = arenas[i].arena;
-        if( NULL == arena ) {
-            continue;
-        }
-        arena->data_malloc = hicma_parsec_pinned_memory_allocate;
-        arena->data_free = hicma_parsec_pinned_memory_free;
-    }
 }
 
 /* The CPU's FP16 GEMMs round to nearest: say so once, not on every GEMM */
@@ -3839,7 +3815,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier for matrix C
  * @param[in,out] C Pointer to matrix C data on GPU (result matrix)
  * @param[in] ldc Leading dimension of matrix C
- * @param[in] tensor_gemm Flag indicating whether to use TF32 compute type
+ * @param[in] tf32 1: compute in TF32 on the tensor cores (--gemm_sp tf32), 0: in FP32
  * 
  * @return cuBLAS status code indicating success or failure
  */
@@ -3851,14 +3827,14 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                            const float           *B, int ldb,
                            const float           *beta,
                            float           *C, int ldc,
-                           int tensor_gemm) {
+                           int tf32) {
 
     return cublasGemmEx(handle, transa, transb,
             m, n, k,
             alpha, A, CUDA_R_32F, lda,
                    B, CUDA_R_32F, ldb,
             beta,  C, CUDA_R_32F, ldc,
-            (tensor_gemm & MASK_TF32)? CUBLAS_COMPUTE_32F_FAST_TF32: CUBLAS_COMPUTE_32F,
+            tf32 ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F,
             CUBLAS_GEMM_DEFAULT);
 }
 
@@ -4469,143 +4445,73 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                 &alpha, A_use, ldam,
                         B_use, ldan,
                 &beta,  C,     ldam,
-                params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                params_tlr->gemm_sp_tf32) );
     }
-    /* If hgemm */
+    /* If 16-bit GEMM: FP16 or BF16 operands, C in FP32 or 16 bits (--gemm_hp) */
     else if( DENSE_HP == params_tlr->decisions[n*descA->lmt+m] ) {
-        int tensor_gemm_type = params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] & MASK_ONLY_FP16;
-        //printf("%d %d %d: %d\n", m, n, k, tensor_gemm_type);
+        const hicma_gemm_hp_t type = params_tlr->gemm_hp;
+        const int bf16 = hicma_gemm_hp_is_bf16(type);
+        const omnicast_dtype_t t16 = bf16 ? OMNICAST_BF16 : OMNICAST_FP16;
+        const cudaDataType_t ab_type = bf16 ? CUDA_R_16BF : CUDA_R_16F;
+        const int c16 = hicma_gemm_hp_c16(type);
+        /* Stochastic rounding of A, B and C: FP16 only */
+        const int sr = !bf16 && params_tlr->enable_stochastic_rounding;
+        const uint16_t A_send = params_tlr->decisions_send[k*descA->lmt+m];
+        const uint16_t B_send = params_tlr->decisions_send[k*descA->lmt+n];
         float alpha = -1.0f, beta = 1.0f;
-        switch( tensor_gemm_type ) {
-            case MASK_TF16_A16_B16_C32_OP32:
-            case MASK_TF16_A16_B16_C16_OP16:
-                {
-                    /* Convert datatype, A */
-                    if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+m] ) {
-                        A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP16, A, m, k), A_h, &A_hold);
-                    } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+m] ) {
-                        A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV_SR(OMNICAST_FP32, OMNICAST_FP16, A, m, k), A_h, &A_hold);
-                    }
 
-                    /* Convert datatype, B */
-                    if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+n] ) {
-                        B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV_SR(OMNICAST_FP64, OMNICAST_FP16, B, n, k), B_h, &B_hold);
-                    } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+n] ) {
-                        B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV_SR(OMNICAST_FP32, OMNICAST_FP16, B, n, k), B_h, &B_hold);
-                    }
+        if( HICMA_GEMM_HP_FP16_C16 == type ) {
+            /* FP16 C with FP32 accumulation is the TRMM's; hicma_parsec_potrf
+             * refuses it, and C would otherwise be left untouched */
+            fprintf(stderr, "Fatal: --gemm_hp fp16_c16 is not supported by the dense Cholesky GEMM\n");
+            HICMA_GPU_GEMM_FATAL();
+        }
 
-                    /* First local GEMM convert C from single to half */
-                    if( 0 == k && MASK_TF16_A16_B16_C16_OP16 == tensor_gemm_type ) {
-                        /* Convert datatype */
-                        hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                        /* in place, single pass */
-                        HICMA_OMNICAST( omnicast_gpu_convert_inplace_2d(OMNICAST_FP32, OMNICAST_FP16, C, descA->mb, descA->mb, descA->nb,
-                                HICMA_OMNICAST_SR(params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n)), cuda_stream->cuda_stream) );
-                    }
+        /* A and B in the 16-bit type, from the operand cache, unless they were
+         * sent in it (--datatype_convert 2 sends FP16, which BF16 refuses) */
+        if( DENSE_HP != A_send ) {
+            A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
+                    HICMA_CONV(hicma_parsec_omnicast_dtype(A_send), t16, A, sr, sr ? hicma_parsec_sr_seed(m, k) : 0),
+                    A_h, &A_hold);
+        }
+        if( DENSE_HP != B_send ) {
+            B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
+                    HICMA_CONV(hicma_parsec_omnicast_dtype(B_send), t16, B, sr, sr ? hicma_parsec_sr_seed(n, k) : 0),
+                    B_h, &B_hold);
+        }
 
-                    /* Call hgemm */
-                    if( MASK_TF16_A16_B16_C32_OP32 == tensor_gemm_type ) {
-                        HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
-                                tempmm, descA->mb, descA->mb,
-                                &alpha, A_use, CUDA_R_16F, ldam,
-                                        B_use, CUDA_R_16F, ldan,
-                                &beta,  C,     CUDA_R_32F, ldam,
-                                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) );
-                    } else {
-                        // convert alpha and beta
-                        char alphah[16], betah[16];
-                        hicma_parsec_fp32_to_fp16_host(alpha, &alphah[0]);
-                        hicma_parsec_fp32_to_fp16_host(beta, &betah[0]);
-                        HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
-                                tempmm, descA->mb, descA->mb,
-                                &alphah[0], A_use, CUDA_R_16F, ldam,
+        /* A 16-bit C goes to the 16-bit type before its first update */
+        if( c16 && 0 == k ) {
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace_2d(OMNICAST_FP32, t16, C, descA->mb, descA->mb, descA->nb,
+                    HICMA_OMNICAST_SR(sr, hicma_parsec_sr_seed(m, n)), cuda_stream->cuda_stream) );
+        }
+
+        if( HICMA_GEMM_HP_FP16_C16_ACC16 == type ) {
+            /* FP16 accumulation: alpha and beta in FP16 too */
+            char alphah[16], betah[16];
+            hicma_parsec_fp32_to_fp16_host(alpha, &alphah[0]);
+            hicma_parsec_fp32_to_fp16_host(beta, &betah[0]);
+            HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                    tempmm, descA->mb, descA->mb,
+                    &alphah[0], A_use, CUDA_R_16F, ldam,
                                 B_use, CUDA_R_16F, ldan,
-                                &betah[0],  C,     CUDA_R_16F, ldam,
-                                CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT) );
+                    &betah[0],  C,     CUDA_R_16F, ldam,
+                    CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT) );
+        } else {
+            HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                    tempmm, descA->mb, descA->mb,
+                    &alpha, A_use, ab_type, ldam,
+                            B_use, ab_type, ldan,
+                    &beta,  C,     c16 ? ab_type : CUDA_R_32F, ldam,
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) );
+        }
 
-                    }
-
-                    /* After last local GEMM convert C from half to single */
-                    if( n-1 == k && MASK_TF16_A16_B16_C16_OP16 == tensor_gemm_type ) {
-                        /* Convert datatype */
-                        hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                        /* in place, single pass */
-                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP16, OMNICAST_FP32, C,
-                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
-                    }
-
-                    break;
-                }
-
-            case MASK_BF16_A16_B16_C32_OP32:
-            case MASK_BF16_A16_B16_C16_OP16:
-                {
-                    /* Convert datatype, A */
-                    if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+m] ) {
-                        A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV(OMNICAST_FP64, OMNICAST_BF16, A, 0, 0), A_h, &A_hold);
-                    } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+m] ) {
-                        A_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, m, k,
-                                HICMA_CONV(OMNICAST_FP32, OMNICAST_BF16, A, 0, 0), A_h, &A_hold);
-                    }
-
-                    /* Convert datatype, B */
-                    if( DENSE_DP == params_tlr->decisions_send[k*descA->lmt+n] ) {
-                        B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV(OMNICAST_FP64, OMNICAST_BF16, B, 0, 0), B_h, &B_hold);
-                    } else if( DENSE_SP == params_tlr->decisions_send[k*descA->lmt+n] ) {
-                        B_use = hicma_operand(params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id, n, k,
-                                HICMA_CONV(OMNICAST_FP32, OMNICAST_BF16, B, 0, 0), B_h, &B_hold);
-                    }
-
-                    /* First local GEMM convert C from single to half */
-                    if( 0 == k && MASK_BF16_A16_B16_C16_OP16 == tensor_gemm_type ) {
-                        /* Convert datatype */
-                        hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                        /* in place, single pass */
-                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_FP32, OMNICAST_BF16, C,
-                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
-                    }
-
-                    /* Call hgemm */
-                    if( MASK_BF16_A16_B16_C32_OP32 == tensor_gemm_type ) {
-                        HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
-                                tempmm, descA->mb, descA->mb,
-                                &alpha, A_use, CUDA_R_16BF, ldam,
-                                        B_use, CUDA_R_16BF, ldan,
-                                &beta,  C,     CUDA_R_32F, ldam,
-                                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) );
-                    } else {
-                        HICMA_CUBLAS( cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
-                                tempmm, descA->mb, descA->mb,
-                                &alpha, A_use, CUDA_R_16BF, ldam,
-                                        B_use, CUDA_R_16BF, ldan,
-                                &beta,  C,     CUDA_R_16BF, ldam,
-                                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) );
-
-                    }
-
-                    /* After last local GEMM convert C from half to single */
-                    if( n-1 == k && MASK_BF16_A16_B16_C16_OP16 == tensor_gemm_type ) {
-                        /* Convert datatype */
-                        hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-                        /* in place, single pass */
-                        HICMA_OMNICAST( omnicast_gpu_convert_inplace(OMNICAST_BF16, OMNICAST_FP32, C,
-                                (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
-                    }
-
-                    break;
-                }
-            default:
-                /* 0x80 (FP16 C with FP32 accumulation) is implemented by the
-                 * TRMM only; falling through here used to leave C untouched */
-                fprintf(stderr, "Fatal: --tensor_gemm mask 0x%x is not supported by the dense FP16 "
-                        "Cholesky GEMM (supported: 0x8, 0x10, 0x20, 0x40)\n", tensor_gemm_type);
-                HICMA_GPU_GEMM_FATAL();
+        /* ... and back to FP32 after its last */
+        if( c16 && n-1 == k ) {
+            hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+            HICMA_OMNICAST( omnicast_gpu_convert_inplace(t16, OMNICAST_FP32, C,
+                    (size_t)(descA->mb) * (descA->nb), NULL, cuda_stream->cuda_stream) );
         }
 
     } else if( DENSE_FP8 == params_tlr->decisions[n*descA->lmt+m] ) {
@@ -5333,7 +5239,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av         /*A(m, k)*/, descA->mb,
                 B_use      /*A(n, m)*/, descA->mb,
                 &beta,  buffer_mbr /*A(k, n)*/, Arank,
-                params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                params_tlr->gemm_sp_tf32) );
 
         /* C = C - Au * tmp_mbr */
         alpha = -1.0f;
@@ -5344,7 +5250,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Au         /*A(m, k)*/, descA->mb,
                         buffer_mbr /*A(k, n)*/, Arank,
                 &beta,  C          /*A(m, n)*/, descA->mb,
-                params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                params_tlr->gemm_sp_tf32) );
 
     } else {
         /* Convert datatype, A */
@@ -5377,14 +5283,13 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
         Au = (void *)A_use;
         Av = (void *)A_use + descA->mb * Arank * sizeof(float) / 2;
 
-        /* FP16 GEMM variant of this C tile, from decisions_gemm_gpu as in its
-         * dense GEMMs (0x8 or 0x10 here, hicma_parsec_init): 0x10 keeps an FP16
-         * C in FP16 from the first to the last update and computes in FP16; an
-         * FP8 C stays in FP32, as its FP8 GEMMs expect */
-        const int variant = params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] & MASK_ONLY_FP16;
+        /* --gemm_hp, fp16 or fp16_c16_acc16 here (hicma_parsec_params_check):
+         * fp16_c16_acc16 keeps an FP16 C in FP16 from the first to the last
+         * update and accumulates in FP16; an FP8 C stays in FP32, as its FP8
+         * GEMMs expect */
         const int hp_C = DENSE_HP == params_tlr->decisions[n*descA->lmt+m];
-        const int c16 = hp_C && (MASK_TF16_A16_B16_C16_OP16 == variant || MASK_TF16_A16_B16_C16_OP32 == variant);
-        const int compute16 = hp_C && MASK_TF16_A16_B16_C16_OP16 == variant;
+        const int c16 = hp_C && hicma_gemm_hp_c16(params_tlr->gemm_hp);
+        const int compute16 = hp_C && HICMA_GEMM_HP_FP16_C16_ACC16 == params_tlr->gemm_hp;
 
         /* First local GEMM convert C from single to half */
         if( 0 == k && c16 ) {
@@ -5609,7 +5514,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av        /*A(k, m)*/, descA->mb,
                         Bv        /*A(k, n)*/, descA->mb,
                 &beta, buffer_rr  /*A(m, n)*/, Arank,
-                params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                params_tlr->gemm_sp_tf32) );
 
         if( Arank > Brank ) {
             /* tmp_mbr = Au * tmp_rr */
@@ -5620,7 +5525,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_rr  /*A(k, n)*/, Arank,
                     &beta,  buffer_mbr /*A(m, n)*/, descA->mb,
-                    params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                    params_tlr->gemm_sp_tf32) );
 
             /* C = C - tmp_mbr * trans(Bu) */
             alpha = -1.0f;
@@ -5630,7 +5535,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_mbr /*A(m, k)*/, descA->mb,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                    params_tlr->gemm_sp_tf32) );
 
         } else {
             /* tmp_mbr = tmp_rr * trans(Bu) */
@@ -5641,7 +5546,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_rr  /*A(m, k)*/, Arank,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  buffer_mbr /*A(m, n)*/, Arank,
-                    params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                    params_tlr->gemm_sp_tf32) );
 
             /* C = C - Au * tmp_mbr */
             alpha = -1.0;
@@ -5651,7 +5556,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_mbr /*A(k, n)*/, Arank,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m]) );
+                    params_tlr->gemm_sp_tf32) );
         }
 
     }
@@ -5691,14 +5596,13 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
         Bu = (void *)B_use;
         Bv = (void *)B_use + descA->mb * Brank * sizeof(float) / 2;
 
-        /* FP16 GEMM variant of this C tile, from decisions_gemm_gpu as in its
-         * dense GEMMs (0x8 or 0x10 here, hicma_parsec_init): 0x10 keeps an FP16
-         * C in FP16 from the first to the last update and computes in FP16; an
-         * FP8 C stays in FP32, as its FP8 GEMMs expect */
-        const int variant = params_tlr->decisions_gemm_gpu[n*params_tlr->NT+m] & MASK_ONLY_FP16;
+        /* --gemm_hp, fp16 or fp16_c16_acc16 here (hicma_parsec_params_check):
+         * fp16_c16_acc16 keeps an FP16 C in FP16 from the first to the last
+         * update and accumulates in FP16; an FP8 C stays in FP32, as its FP8
+         * GEMMs expect */
         const int hp_C = DENSE_HP == params_tlr->decisions[n*descA->lmt+m];
-        const int c16 = hp_C && (MASK_TF16_A16_B16_C16_OP16 == variant || MASK_TF16_A16_B16_C16_OP32 == variant);
-        const int compute16 = hp_C && MASK_TF16_A16_B16_C16_OP16 == variant;
+        const int c16 = hp_C && hicma_gemm_hp_c16(params_tlr->gemm_hp);
+        const int compute16 = hp_C && HICMA_GEMM_HP_FP16_C16_ACC16 == params_tlr->gemm_hp;
 
         /* First local GEMM convert C from single to half */
         if( 0 == k && c16 ) {

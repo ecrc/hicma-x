@@ -129,6 +129,7 @@ typedef struct parsec_hip_exec_stream_s parsec_hip_exec_stream_t;
 #define cudaMallocHost hipHostMalloc                      // Allocate host memory (hipMallocHost deprecated)
 #define cudaMemcpy hipMemcpy                              // Copy memory between host/device
 #define cudaMemset hipMemset                              // Initialize device memory
+#define cudaMemsetAsync hipMemsetAsync                    // Initialize device memory on a stream
 
 // Stream management functions
 #define cudaStreamDestroy hipStreamDestroy                // Destroy execution stream
@@ -216,6 +217,7 @@ typedef struct parsec_hip_exec_stream_s parsec_hip_exec_stream_t;
 // These mappings enable mixed-precision operations on AMD GPUs
 
 // Standard precision data types
+#define cudaDataType_t hipblasDatatype_t                  // Type of the constants below
 #define CUDA_R_16BF HIPBLAS_R_16B                         // Brain floating point (16-bit)
 #define CUDA_R_16F HIPBLAS_R_16F                          // Half precision floating point
 #define CUDA_R_32F HIPBLAS_R_32F                          // Single precision floating point

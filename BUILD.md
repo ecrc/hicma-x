@@ -284,7 +284,7 @@ module load craype-accel-amd-gfx90a rocm
 scripts/machines/install_frontier.sh build -DCMAKE_SHARED_LINKER_FLAGS="-L$ROCM_PATH/lib -lamdhip64 -L$CRAY_MPICH_ROOTDIR/gtl/lib -lmpi_gtl_hsa"
 export MPICH_GPU_SUPPORT_ENABLED=1
 ```
-On AMD GPUs pass `--tensor_gemm_hp 0x20` (BF16) with adaptive precisions in the
+On AMD GPUs pass `--gemm_hp bf16` with adaptive precisions in the
 dense layout: their FP16 GEMMs flush small entries to zero (`TESTS.md`).
 
 ##### Jetstream2 

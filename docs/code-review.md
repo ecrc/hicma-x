@@ -1493,6 +1493,18 @@ numerics (FP16 compute for FP16 C whatever the variant, except 0x80);
 kind-3 band kernel's `cublasGemmEx`; TF32 stays ignored where the FP32 GEMMs
 do not take it (kind 3, run-time decisions, the TRMM, HIP).
 
+**Update (2026-12-01, review of PR #14).** The bitmask is gone from the code:
+`--gemm_hp` names the type of the 16-bit tiles' GEMMs (`fp16`,
+`fp16_c16_acc16`, `bf16`, `bf16_c16`, `fp16_c16`) and `--gemm_sp` that of the
+FP32 tiles (`fp32`, `tf32`); `--tensor_gemm` is parsed into them for 0.1.0
+compatibility, and `--tensor_gemm_hp` / `--tensor_gemm_sp`, never released,
+are replaced. Inside, `params->gemm_hp` is an enum with two predicates
+(`hicma_gemm_hp_is_bf16`, `hicma_gemm_hp_c16`), `params->gemm_sp_tf32` a flag;
+the per-tile `decisions_gemm_gpu`, which only repeated them, is removed with
+the off-by-default switch `ENABLE_TF16_A16_B16_C16_OP16`; the dense FP16 and
+BF16 GEMMs share one code path. Results are bit-identical (validation
+matrices on a CPU, an A100 and a Radeon VII).
+
 ## 12. Eighth pass: the H100, and two more rounds (2026-11-09, on request)
 
 1. **FP8 operands read as FP64 in the low-rank GEMMs.** On hexane's H100

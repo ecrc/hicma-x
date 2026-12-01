@@ -147,7 +147,7 @@ CUDA build; see `BUILD.md`.
 - Kinds 1 to 4 have CUDA bodies only; on HIP they run on the CPU (`--gpus 0`).
 - AMD GPUs (gfx90a) flush FP16 subnormals (|x| < 6.1e-5) to zero in their
   FP16 GEMMs. Adaptive decisions put small entries in FP16, so on AMD GPUs
-  pass `--tensor_gemm_hp 0x20` (BF16) when every tile is dense: at N=30720 an
+  pass `--gemm_hp bf16` when every tile is dense: at N=30720 an
   adaptive kind-5 run gives 1.0e-5 in FP16 and 1.2e-8 in BF16 for
   `--fixedacc 1e-8`. A HIP run that uses FP16 tiles prints how many. Kind 10
   scales its FP16 operands on HIP and is not affected; the HIP builds' CTest
@@ -157,8 +157,8 @@ CUDA build; see `BUILD.md`.
   rocBLAS has no gfx906 kernels from ROCm 6.4 on: build against ROCm 6.3.
 - `--enable_stochastic_rounding` is implemented for kinds 1 to 5 and the
   TRMM, not for kinds 8, 9 and 10.
-- The GPU GEMM variants other than the default are not implemented
-  everywhere ("GPU GEMM variants" below); the drivers refuse the others
+- The GPU GEMM types other than the default are not implemented
+  everywhere ("GPU GEMM types" below); the drivers refuse the others
   before the factorization.
 - A static FP8 band (kind 8, `--band_dense_hp` < `--band_dense`) close to
   the diagonal can make the matrix indefinite: FP8 keeps 3 mantissa bits. On
@@ -225,29 +225,35 @@ For kinds 0, 1, 5, 6 and 7 the STARS-H kernel places `--adddiag` on the
 diagonal itself; for the others HiCMA-X adds it after generation. Either way
 the shift is applied once and the reference matrix of `--check` carries it too.
 
-## GPU GEMM variants (`--tensor_gemm_hp`, `--tensor_gemm_sp`)
+## GPU GEMM types (`--gemm_hp`, `--gemm_sp`)
 
-`--tensor_gemm_hp` chooses how the GPU computes the GEMMs of FP16 tiles, and
-`--tensor_gemm_sp 0x4` runs those of FP32 tiles in TF32 (default 0x2, FP32).
-`--tensor_gemm`, the 0.1.0 option, sets both in one value: one FP16 variant
-plus 0x4 for TF32; its 0x1 and 0x2 change nothing, so the default `0xb`
-means 0x8 in FP32. The two new options override its parts. Values with no
-FP16 variant or several (`--tensor_gemm 0x3`, `0x18`), and variants a path
-does not implement, are refused before the factorization (most at start-up).
+The GEMMs that update an FP64 tile run in FP64. `--gemm_sp` chooses those of
+FP32 tiles: `fp32` (default) or `tf32` (TF32 tensor cores on NVIDIA GPUs; AMD
+GPUs have none and stay in FP32). `--gemm_hp` chooses those of the 16-bit
+tiles: the type of A and B, whether C stays in FP32 or in that 16-bit type
+during the updates, and the accumulation. 0.1.0's `--tensor_gemm` bitmask is
+still accepted (0x8, 0x10, 0x20, 0x40 or 0x80 below, plus 0x4 for `tf32`;
+0x1 and 0x2 change nothing); `--gemm_hp` and `--gemm_sp` override its parts.
+A bitmask with no 16-bit type or several (`--tensor_gemm 0x3`, `0x18`), an
+unknown name, and types a path does not implement are refused before the
+factorization (most at start-up).
 
-| `--tensor_gemm_hp` | A, B | C | Compute | Implemented in |
-|---|---|---|---|---|
-| 0x8 (default) | FP16 | FP32 | FP32 | everywhere |
-| 0x10 | FP16 | FP16 | FP16 | every Cholesky kind, not with `--adaptive_decision_runtime`, and on GPUs not when a low-rank tile has rank 0; the TRMM (same as 0x8 there) |
-| 0x20 | BF16 | FP32 | FP32 | dense layout (`--band_dense` ≥ NT), kinds other than 3, not with `--datatype_convert 2` or `--adaptive_decision_runtime`; recommended on AMD GPUs; adaptive decisions then use BF16's epsilon |
-| 0x40 | BF16 | BF16 | FP32 | as 0x20 |
-| 0x80 | FP16 | FP16 | FP32 | the TRMM only |
-| `--tensor_gemm_sp 0x4` | FP32 GEMMs in TF32 | | | kinds 1, 2, 4, 5, 8, 9, 10; ignored in kind 3, with `--adaptive_decision_runtime`, in the TRMM and on HIP |
+| `--gemm_hp` | `--tensor_gemm` | A, B | C | Accumulation | Implemented in |
+|---|---|---|---|---|---|
+| `fp16` (default) | 0x8 | FP16 | FP32 | FP32 | everywhere |
+| `fp16_c16_acc16` | 0x10 | FP16 | FP16 | FP16 | every Cholesky kind, not with `--adaptive_decision_runtime`, and on GPUs not when a low-rank tile has rank 0; the TRMM (same as `fp16` there) |
+| `bf16` | 0x20 | BF16 | FP32 | FP32 | dense layout (`--band_dense` ≥ NT), kinds other than 3, not with `--datatype_convert 2` or `--adaptive_decision_runtime`; recommended on AMD GPUs; adaptive decisions then use BF16's epsilon |
+| `bf16_c16` | 0x40 | BF16 | BF16 | FP32 | as `bf16` |
+| `fp16_c16` | 0x80 | FP16 | FP16 | FP32 | the TRMM only |
+
+`--gemm_sp tf32` applies in kinds 1, 2, 4, 5, 8, 9 and 10; it is ignored in
+kind 3, with `--adaptive_decision_runtime`, in the TRMM and on HIP.
 
 The TRMM keeps C in FP32 with `--accumulation_fp32` and in FP16 otherwise,
-and computes in FP16 except with 0x80. Measured on one A100 (kind 5, N=8192,
+and accumulates in FP16 except with `fp16_c16`. Measured on one A100 (kind 5, N=8192,
 NB=1024, FP64/FP32/FP16 bands of 2/2/4 tiles), ||LL^T-A||/||A||: 8.5e-7 with
-0x8, 2.3e-5 with 0x10, 6.7e-6 with 0x20, 1.0e-4 with 0x40; an FP64/FP32 band
+`fp16`, 2.3e-5 with `fp16_c16_acc16`, 6.7e-6 with `bf16`, 1.0e-4 with
+`bf16_c16`; an FP64/FP32 band
 of 2/6 tiles gives 5.1e-8 in FP32 and 5.1e-6 with TF32. Factorization times
 at N=30720 on the A100, FP64/FP32 bands of 2/2 tiles and the rest FP16:
 0.70 s (0x8), 0.66 s (0x10), 0.66 to 0.69 s (0x20), 0.77 s (0x40); an FP32
@@ -305,7 +311,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--operand_cache` | int | GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host) |
 | `--flush_subnormals` | int | CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected |
-| `--arena_pinned_memory` | flag | Use pinned host memory for taskpool arenas when GPUs are enabled |
+| `--arena_pinned_memory` | flag | PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off. Default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing an A100 6 % slower) |
 | `--adaptive_maxrank` | int | In -D 6, adaptively set the maxrank used in Cholesky based on the generation |
 | `--kind_of_cholesky` | int | Cholesky type |
 | `--mesh_file` | string | Path to mesh file |
@@ -313,9 +319,9 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--radius` | double | Radius of influential nodes |
 | `--order` | int | No, Morton, or Hilbert ordering (0, 1, or 2, respectively) |
 | `--density` | double | Density of sphere packing for rbf application. Use -1 for random distribution |
-| `--tensor_gemm_hp` | int | GPU GEMMs of the FP16 tiles, one of: 0x8=FP16 A and B, FP32 C and compute (default); 0x10=FP16 A, B, C and compute; 0x20=BF16 A and B, FP32 C and compute; 0x40=BF16 A, B and C, FP32 compute; 0x80=FP16 A, B and C, FP32 compute (TRMM only) |
-| `--tensor_gemm_sp` | int | GPU GEMMs of the FP32 tiles: 0x2=FP32 (default), 0x4=TF32 |
-| `--tensor_gemm` | int | Both in one value (0.1.0): a --tensor_gemm_hp variant, plus 0x4 for TF32; 0x1 and 0x2 are accepted and ignored (default: 0xb). --tensor_gemm_hp and --tensor_gemm_sp override its parts |
+| `--gemm_hp` | string | GPU GEMMs of the 16-bit tiles: `fp16` (FP16 A and B, FP32 C and accumulation; default), `fp16_c16_acc16`, `bf16`, `bf16_c16`, `fp16_c16` (TRMM only); see "GPU GEMM types" |
+| `--gemm_sp` | string | GPU GEMMs of the FP32 tiles: `fp32` (default) or `tf32` |
+| `--tensor_gemm` | int | 0.1.0's bitmask for both: 0x8, 0x10, 0x20, 0x40 or 0x80 (the `--gemm_hp` types in table order), plus 0x4 for `tf32`; 0x1 and 0x2 are accepted and ignored. `--gemm_hp` and `--gemm_sp` override its parts |
 | `--datatype_convert` | int | Convert datatype: 0=receiver convert always, 1=sender convert always (only in DENSE_MP_BAND), 2=adaptive |
 | `--band_size_termination` | double | --auto_band on CPUs: widen the dense band while the TLR operations of the next band times this factor exceed the dense ones (default 0.67); with GPUs the factor comes from the GPU/CPU performance model and this value is ignored |
 | `--left_looking` | int | Modified left-looking Cholesky (row) |
@@ -369,7 +375,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
    cores (`--NB 512`).
    On one MI250X GCD (Frontier) the dense FP64 Cholesky at N=30720 runs at
    13.1 Tflop/s (DPLASMA: 9.9), an FP64/FP32 band of 2/2 tiles with the rest in
-   BF16 (`--band_dense_dp 2 --band_dense_sp 4 --tensor_gemm_hp 0x20`) at 18.3;
+   BF16 (`--band_dense_dp 2 --band_dense_sp 4 --gemm_hp bf16`) at 18.3;
    one process drives several GCDs with `--gpus n` (0.74 s on 1, 0.26 s on 8).
    With Cray MPICH, remote data goes through host memory unless
    `MPICH_GPU_SUPPORT_ENABLED=1` is set and the GTL library is linked
