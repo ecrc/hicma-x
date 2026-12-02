@@ -56,7 +56,10 @@ BODY
 
         if( params_tlr->check || !params_tlr->adaptive_memory ) {
             // In-place conversion (unary operation) - note: this is actually s2d, not d2s
-            convert_s2d_unary_CPU(A, descA->mb, descA->mb);
+            HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP64, A, (size_t)(descA->mb) * (descA->mb),
+                    NULL) );
+            /* The buffer was FP64-sized all along; the tile holds FP64 again */
+            this_task->data._f_A.data_out->original->span = (size_t)descA->mb * descA->nb * sizeof(double);
         } else {
             // Allocate new memory and convert to double precision
             if( params_tlr->gpus > 0 ) {
@@ -75,7 +78,8 @@ BODY
             this_task->data._f_A.data_out->original->span = descA->mb * descA->nb * sizeof(double);
             
             // Convert from single to double precision using LAPACK
-            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, descA->nb, A_save, descA->mb, this_task->data._f_A.data_out->device_private, descA->mb );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A_save, descA->mb, OMNICAST_FP64,
+                    this_task->data._f_A.data_out->device_private, descA->mb, descA->mb, descA->nb, NULL) );
 
             // Free old single precision memory
             if( params_tlr->gpus > 0 ) {
@@ -103,7 +107,8 @@ BODY
             this_task->data._f_A.data_out->original->span = descA->mb * rank * 2 * sizeof(double);
             
             // Convert low-rank U*V format from single to double precision
-            LAPACKE_slag2d( LAPACK_COL_MAJOR, descA->mb, rank * 2, A_save, descA->mb, this_task->data._f_A.data_out->device_private, descA->mb );
+            HICMA_OMNICAST( omnicast_convert_2d(OMNICAST_FP32, A_save, descA->mb, OMNICAST_FP64,
+                    this_task->data._f_A.data_out->device_private, descA->mb, descA->mb, rank * 2, NULL) );
             
             // Free old single precision memory
             free( A_save );
@@ -129,10 +134,7 @@ hicma_parsec_convert_s2d_New(parsec_context_t *parsec,
     int maxrank = params_tlr->maxrank;
     int *rank_array = params_tlr->rank_array;
 
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params_tlr->band_size_dense >= params_tlr->NT && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
 
     taskpool = parsec_convert_s2d_new(A, Ar, decisions, maxrank, rank_array, params_tlr);
