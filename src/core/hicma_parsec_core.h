@@ -568,17 +568,20 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
                                       double *C, int ldc);
 
 /**
- * @brief cuBLAS compute type of an FP32 GEMM for --gemm_sp
+ * @brief Compute type of an FP32 GEMM for --gemm_sp (hicma_gemm_sp_t)
  *
- * bf16x9 needs cuBLAS 13 (refused at start-up otherwise) and exists on CUDA only.
+ * A macro, so that it also builds on HIP, where the compute types are data
+ * types (hicma_parsec_hip_cuda.h). bf16x9 exists with cuBLAS 13 only and is
+ * refused at start-up otherwise, on HIP too.
  */
-static inline cublasComputeType_t hicma_gemm_sp_compute_type(hicma_gemm_sp_t sp)
-{
 #if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
-    if( HICMA_GEMM_SP_BF16X9 == sp ) return CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_BF16X9 == (sp) ? CUBLAS_COMPUTE_32F_EMULATED_16BFX9 : \
+     HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
+#else
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
 #endif
-    return HICMA_GEMM_SP_TF32 == sp ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F;
-}
 
 /**
  * @brief GPU implementation of single precision GEMM

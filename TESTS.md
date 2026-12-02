@@ -268,8 +268,8 @@ kind 3, with `--adaptive_decision_runtime`, in the TRMM and on HIP.
 product on the tensor cores: cuBLAS splits each operand in three BF16 values
 and adds up the nine products (`CUBLAS_COMPUTE_32F_EMULATED_16BFX9`, per GEMM
 call; cuBLAS 13 or newer). It applies where `tf32` does and also with
-`--adaptive_decision_runtime`; it is refused at start-up in a build without
-cuBLAS 13 and ignored on HIP. Only the GEMMs are emulated, not the FP32 TRSM
+`--adaptive_decision_runtime`; it is refused at start-up on HIP and in a CUDA
+build without cuBLAS 13. Only the GEMMs are emulated, not the FP32 TRSM
 and SYRK. Measured on one GB200 at tile size 2048: 108 against 294
 microseconds for `cublasSgemm`, and an error against the exact product of
 1.6e-7 against 6.0e-7 (`cublasSgemm` adds the 2048 products of an entry in
@@ -292,9 +292,9 @@ band instead: 0.90 s, 0.56 s with TF32 (FP64 throughout: 1.05 s).
 
 In kinds 8, 9 and 10 the tiles below FP16 run their GEMMs in FP8 E4M3 scaled
 per tile. `--mx_format mxfp8` or `nvfp4` runs them in a block-scaled format
-through cuBLASLt instead, on GPUs of compute capability 10.0 (Blackwell) and
-in a build with CUDA 12.9 or newer; elsewhere the option is refused at
-start-up.
+through cuBLASLt instead, on NVIDIA GPUs of compute capability 10.0
+(Blackwell) and in a build with CUDA 12.9 or newer. It is CUDA only: on other
+NVIDIA GPUs and on HIP (AMD GPUs) the option is refused at start-up.
 
 - `mxfp8`: FP8 E4M3 in blocks of 32 entries with a power-of-two scale per
   block, the smallest for which no entry of the block saturates (OCP MX).
