@@ -330,6 +330,9 @@ runs, of which about one in eight is up to 13% slower than the others in
 every configuration. With `--fp8_scaling 0` the factorization of this matrix
 loses positive definiteness at 1e-2.
 
+`docs/gb200-configurations.md` lists six configurations for applications on
+GB200 and how to run them, with their residuals and throughput.
+
 ## Options
 
 Generated from the option table in `src/core/hicma_parsec_internal.c`.
