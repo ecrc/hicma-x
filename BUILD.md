@@ -7,8 +7,8 @@ How to build, test and install HiCMA-X (formerly HiCMA-PaRSEC), a library of til
 1. [Prerequisites](#prerequisites)
 2. [Quick Start](#quick-start)
 3. [Build Options](#build-options)
-4. [Build Methods](#build-methods)
-5. [Platform-Specific Instructions](#platform-specific-instructions)
+4. [Troubleshooting](#troubleshooting)
+5. [Machine install scripts (Frontier, Alps, Leonardo, ...)](#6-system-specific-issues)
 
 ## Prerequisites
 
