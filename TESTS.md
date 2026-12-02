@@ -321,14 +321,14 @@ the factorization / per GEMM at run time):
 | `--fixedacc` | FP8 scaled per tile (default) | `--mx_format mxfp8` | default with `--gemm_sp bf16x9` | `mxfp8` with `--gemm_sp bf16x9` |
 |---|---|---|---|---|
 | 1e-2 | 414 / 369, 6.3e-5 / 1.8e-4 | 419 / 365, 6.3e-5 / 1.8e-4 | 420 / 369, 6.3e-5 / 1.8e-4 | 417 / 369, 6.3e-5 / 1.8e-4 |
-| 1e-4 | 98 / 284, 7.0e-7 / 3.2e-6 | 101 / 300, 7.0e-7 / 3.2e-6 | 178 / 341, 5.2e-7 / 3.2e-6 | 177 / 291, 5.2e-7 / 3.2e-6 |
+| 1e-4 | 98 / 299, 7.0e-7 / 3.2e-6 | 101 / 295, 7.0e-7 / 3.2e-6 | 178 / 341, 5.2e-7 / 3.2e-6 | 177 / 336, 5.2e-7 / 3.2e-6 |
 | 1e-6 | 60 / 128, 4.8e-7 / 4.9e-7 | 60 / 130, 4.8e-7 / 4.9e-7 | 107 / 227, 1.4e-7 / 1.5e-7 | 110 / 213, 1.4e-7 / 1.5e-7 |
 | 1e-8 | 44 / 68, 2.3e-8 / 7.5e-8 | 44 / 68, 2.3e-8 / 7.5e-8 | 54 / 117, 7.6e-9 / 1.3e-8 | 53 / 117, 7.6e-9 / 1.3e-8 |
 
-One run each. Repeated runs agree within a few percent, except at 1e-4 with
-the decisions at run time, where they range over 290 to 345 Tflop/s with
-`bf16x9`. With `--fp8_scaling 0` the factorization of this matrix loses
-positive definiteness at 1e-2.
+One run each, except 1e-4 with the decisions at run time: means of eight
+runs, of which about one in eight is up to 13% slower than the others in
+every configuration. With `--fp8_scaling 0` the factorization of this matrix
+loses positive definiteness at 1e-2.
 
 ## Options
 
