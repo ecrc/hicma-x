@@ -125,6 +125,7 @@ static inline void hicma_parsec_memory_pool_fini(parsec_memory_pool_t *pool)
 #include "hcore.h"     /**< Core HCORE functionality */
 #include "hcore_d.h"   /**< Double precision HCORE operations */
 #include "hcore_s.h"   /**< Single precision HCORE operations */
+#include "hicma_parsec_mx.h"  /**< Block-scaled formats: MXFP8, NVFP4 */
 
 /* ============================================================================
  * Conditional includes
@@ -750,6 +751,11 @@ typedef struct hicma_parsec_params_s {
     int fp8;                  /**< --fp8: 1 (default) use FP8 GEMMs where the GPUs support them; 0: never */
     int fp8_enabled;          /**< HAVE_FP8, --fp8, kind 8, 9 or 10, and every GPU supports FP8 GEMM (CC >= 8.9) */
     int fp8_scaling;          /**< FP8 GEMMs: scale each operand tile by a power of two from its amax */
+    char *mx_format_name;     /**< --mx_format: none (default), mxfp8 or nvfp4 */
+    int mx_format;            /**< hicma_mx_format_t of --mx_format: the format of the GEMMs of the FP8 tier */
+    double lp_eps;            /**< Unit roundoff the decisions use for the FP8 tier: EPS_FP8, or that of --mx_format */
+    int mx_native;            /**< fp8_enabled and --mx_format: the FP8 tier runs block-scaled GEMMs */
+    int fp8_send;             /**< Tiles of the FP8 tier are sent as FP8 E4M3 scaled per tile: fp8_enabled without --mx_format, whose operands are encoded in the GEMM */
     int operand_cache;        /**< GEMM operand tiles kept converted, per GPU and on the host (kind 10 runtime CPU GEMMs); -1 auto (default), 0 off, > 0 tiles per cache */
     int operand_cache_epoch;  /**< Bumped per factorization: cached operands of an earlier one are stale */
     struct hicma_host_operand_cache_s *host_operand_cache; /**< FP32 copies of the panel tiles for the kind 10 runtime CPU GEMMs (hicma_host_operand_cache_begin); NULL when off */
@@ -1106,6 +1112,7 @@ typedef struct parsec_potrf_stream_workspace_s {
     cublasLtMatmulDesc_t matmulDesc_scaled; /**< matmulDesc with A/B scale pointers (hicma_fp8_set_scales before each GEMM) */
     cublasLtMatmulHeuristicResult_t heuristic_scaled; /**< Heuristic result for matmulDesc_scaled */
     float *fp8_scale;                       /**< Device, 8 floats: A {amax, s, 1/s, -}, B {amax, s, 1/s, -} */
+    hicma_mx_gemm_t *mx_gemm;               /**< Block-scaled GEMMs (mx_native): operand buffers and kernel handles */
 #endif
 
 } parsec_potrf_stream_workspace_t;
@@ -1118,6 +1125,7 @@ enum {
     HICMA_OPERAND_CACHE_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
     HICMA_OPERAND_CACHE_16BIT,    /**< FP16 and BF16 tiles */
     HICMA_OPERAND_CACHE_32BIT,    /**< FP32 tiles */
+    HICMA_OPERAND_CACHE_MX,       /**< --mx_format operands: codes, block scales and (NVFP4) the scale of the tile */
     HICMA_OPERAND_CACHE_COUNT     /**< Number of operand caches per GPU */
 };
 

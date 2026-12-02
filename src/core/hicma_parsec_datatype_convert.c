@@ -1221,6 +1221,14 @@ static void hicma_operand_cache_check(cudaError_t err, const char *what)
 void hicma_operand_convert(const hicma_operand_conv_t *cv, void *T, int mb, cudaStream_t stream)
 {
 #if HAVE_FP8
+    if( HICMA_MX_NONE != cv->mx_format ) {
+        const int elem = (OMNICAST_FP64 == cv->src_type) ? 8 : (OMNICAST_FP32 == cv->src_type) ? 4 : 2;
+        if( 0 != hicma_mx_operand_encode(cv->mx_format, elem, cv->nrows, cv->ncols, cv->S, cv->lds, T, stream) ) {
+            fprintf(stderr, "GPU operand cache: no %s operand for %d x %d\n", hicma_mx_formats[cv->mx_format].name, cv->nrows, cv->ncols);
+            abort();
+        }
+        return;
+    }
     if( OMNICAST_FP8_E4M3 == cv->dst_type ) {
         int ld = hicma_fp8_ld(mb);
         hicma_parsec_fp8_operand_GPU(cv->src_type, cv->nrows, cv->ncols, cv->S, cv->lds, T, ld, ld, ld,

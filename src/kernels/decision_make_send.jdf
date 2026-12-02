@@ -65,7 +65,7 @@ BODY
         /* Set to highest precision by default */
         new_decisions[n*NT+m] = DENSE_HP;
 #if HAVE_FP8
-        if( params_tlr->fp8_enabled ) {
+        if( params_tlr->fp8_send || params_tlr->mx_native ) {
             new_decisions[n*NT+m] = DENSE_FP8;
         }
 #endif
@@ -94,6 +94,13 @@ BODY
         }
 
 done_check_this_tile:
+#if HAVE_FP8
+        /* --mx_format: a tile only FP8-tier GEMMs read is sent in FP32, not
+         * in FP16, which would flush the entries below its range */
+        if( params_tlr->mx_native && DENSE_FP8 == new_decisions[n*NT+m] ) {
+            new_decisions[n*NT+m] = DENSE_SP;
+        }
+#endif
         ;
 
         /* Special handling for the last two POTRF tiles */

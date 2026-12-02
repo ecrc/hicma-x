@@ -369,6 +369,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
+        {"mx_format", "Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: none (default, FP8 E4M3 scaled per tile), mxfp8 (OCP MX: blocks of 32 with a power-of-two scale) or nvfp4 (E2M1 in blocks of 16 with an FP8 scale, and a scale per tile). Needs compute capability 10.0 and CUDA 12.9 or newer", 2, &params->mx_format_name},
         {"operand_cache", "GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host)", 0, &params->operand_cache},
         {"flush_subnormals", "CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected", 0, &params->flush_subnormals},
         {"arena_pinned_memory", "PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off; default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing a GPU 6% slower)", 3, &params->arena_pinned_memory},
@@ -803,6 +804,11 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->adaptive_decision = 0;          // Disable adaptive tile format decision (0=disabled, >0=enabled)
     params->adaptive_decision_runtime = 0;  // Disable adaptive tile format decision during runtime (0=disabled, >0=enabled)
     params->fp8_scaling = 1;                // Scale FP8 GEMM operands per tile (0=unscaled)
+    params->mx_format_name = NULL;          // --mx_format (NULL = none)
+    params->mx_format = HICMA_MX_NONE;      // Format of the FP8 tier: FP8 E4M3 scaled per tile
+    params->lp_eps = EPS_FP8;               // Unit roundoff of the FP8 tier in the decisions
+    params->mx_native = 0;                  // Set in setup_parsec(): block-scaled GEMMs
+    params->fp8_send = 0;                   // Set in setup_parsec(): FP8-tier tiles sent as per-tile-scaled FP8
     params->operand_cache = -1;             // GPU and host operand caches: -1 auto, 0 off, > 0 tiles per cache
     params->operand_cache_epoch = 0;
     params->host_operand_cache = NULL;      // created by the first kind 10 runtime factorization without GPUs
@@ -1473,7 +1479,57 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     int fp8_kind = DENSE_MP_GPU_FP8 == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky
                    || DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky;
-    params->fp8_enabled = fp8_gpus_ok && params->fp8 && fp8_kind;
+    /* --mx_format: the format of the FP8 tier and the unit roundoff its
+     * decisions use */
+    if( NULL != params->mx_format_name ) {
+        params->mx_format = hicma_mx_format_from_name(params->mx_format_name);
+        if( params->mx_format < 0 ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, RED "--mx_format %s is not none, mxfp8 or nvfp4\n" RESET, params->mx_format_name);
+            }
+            exit(1);
+        }
+    }
+    params->lp_eps = (HICMA_MX_NONE != params->mx_format) ? hicma_mx_formats[params->mx_format].u : EPS_FP8;
+
+    /* The block-scaled GEMMs need compute capability 10.0 on every GPU of
+     * every rank (hicma_mx_gemm_supported) */
+    int mx_gpus_ok = 0;
+#if HAVE_FP8 && defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if( HICMA_MX_NONE != params->mx_format ) {
+        mx_gpus_ok = (params->gpus > 0);
+        for( int d = 0; d < params->gpus; d++ ) {
+            struct cudaDeviceProp prop;
+            if( cudaSuccess != cudaGetDeviceProperties(&prop, d)
+                    || !hicma_mx_gemm_supported(params->mx_format, prop.major, prop.minor) ) {
+                mx_gpus_ok = 0;
+            }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, &mx_gpus_ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    }
+#endif
+    if( HICMA_MX_NONE != params->mx_format && fp8_kind && params->fp8 && !mx_gpus_ok ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--mx_format %s needs compute capability 10.0 on every GPU and a build with CUDA 12.9 or newer\n" RESET,
+                    hicma_mx_formats[params->mx_format].name);
+        }
+        exit(1);
+    }
+    params->fp8_enabled = ((HICMA_MX_NONE != params->mx_format) ? mx_gpus_ok : fp8_gpus_ok) && params->fp8 && fp8_kind;
+    params->mx_native = params->fp8_enabled && HICMA_MX_NONE != params->mx_format;
+    /* cuBLASLt has a block-scaled GEMM only for a C whose rows are a multiple
+     * of 4. The last row of tiles has N % NB rows: refuse here rather than in
+     * the middle of the factorization */
+    if( params->mx_native && (0 != params->NB % 4 || 0 != (params->N % params->NB) % 4) ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--mx_format %s needs tiles whose rows are a multiple of 4: --NB %d, and N %% NB = %d in the last row of tiles\n" RESET,
+                    hicma_mx_formats[params->mx_format].name, params->NB, params->N % params->NB);
+        }
+        exit(1);
+    }
+    /* --mx_format has no send format: its operands are encoded in each GEMM
+     * and the tiles travel in FP16, FP32 or FP64 */
+    params->fp8_send = params->fp8_enabled && !params->mx_native;
     /* Every CUDA build has FP8 GEMMs: on V100/A100 warn only for kinds 8 and
      * 9, which exist to use FP8 (hicma_parsec_params_print_initial prints
      * fp8_enabled for every kind) */
@@ -1889,6 +1945,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
                params->gemm_sp_tf32 ? "tf32" : "fp32",
                params->datatype_convert, params->left_looking, params->enable_stochastic_rounding);
         printf("fp8= %d fp8_enabled= %d fp8_scaling= %d operand_cache= %d flush_subnormals= %d\n", params->fp8, params->fp8_enabled, params->fp8_scaling, params->operand_cache, params->flush_subnormals);
+        printf("mx_format= %s mx_native= %d lp_eps= %g\n", hicma_mx_formats[params->mx_format].name, params->mx_native, params->lp_eps);
         if( 6 == params->kind_of_problem) printf("mesh_file=%s, rbf_kernel=%d, numobj=%d, order=%d, radius=%f, density=%f\n", params->mesh_file, params->rbf_kernel, params->numobj, params->order, params->radius, params->density);
         printf("time_slots=%d sigma=%lf beta=%lf nu=%lf beta_time=%lf nu_time=%lf nonsep_param=%lf noise= %lf\n", params->time_slots, params->sigma, params->beta, params->nu, params->beta_time, params->nu_time, params->nonsep_param, params->noise);
         printf("numobj/L= %d gpu_rows= %d gpu_cols= %d accumulation_fp32= %d\n\n", params->numobj, params->gpu_rows, params->gpu_cols, params->accumulation_fp32);

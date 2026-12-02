@@ -54,6 +54,17 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
 endif()
 
 if(HICMA_PARSEC_HAVE_CUDA)
+    # MXFP8 and NVFP4: rounding by value against the same arithmetic on the host (any CUDA GPU)
+    add_executable(testing_mx_quant testing_mx_quant.cu ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx.cu)
+    target_include_directories(testing_mx_quant PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_quant ${LD_LIB_CUDA_TARGETS})
+    # Block-scaled GEMMs against the FP32 GEMM on operands rounded by value (compute capability 10.0)
+    add_executable(testing_mx_native testing_mx_native.cu
+        ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx.cu
+        ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx_gemm.cu)
+    target_include_directories(testing_mx_native PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_native ${LD_LIB_CUDA_TARGETS})
+
     foreach(t testing_dgemv_gpu:testing_dgemv.cu testing_dgemm_gpu:testing_dgemm.cu
               testing_gemm_gpu:testing_gemm_gpu.cu testing_gpu_bandwidth:testing_gpu_bandwidth.cpp)
         string(REPLACE ":" ";" t ${t})
