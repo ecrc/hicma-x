@@ -105,6 +105,14 @@ HiCMA-X against it. The reference BLAS is slow; prefer OpenBLAS or MKL.
 
 ```
 
+#### GB200 (Grace + Blackwell)
+
+`scripts/install_gb200.sh` builds HiCMA-X on a GB200 node with CUDA 13.1 for
+compute capability 10.0 (`-DCMAKE_CUDA_ARCHITECTURES=100a`), with a sequential
+OpenBLAS for the Arm host. `--mx_format` needs that compute capability and
+CUDA 12.9 or newer; `--gemm_sp bf16x9` needs cuBLAS 13. Older toolkits build
+without them.
+
 #### Using CMake Presets
 
 ```bash
