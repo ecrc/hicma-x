@@ -304,8 +304,9 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
  * GPU GEMM types (--gemm_hp, --gemm_sp; --tensor_gemm of 0.1.0)
  *
  * The GEMMs that update an FP64 tile run in FP64. Those of an FP32 tile run in
- * FP32, or in TF32 on NVIDIA tensor cores with --gemm_sp tf32
- * (params->gemm_sp_tf32). Those of a 16-bit ("HP") tile read A and B in FP16
+ * FP32, in TF32 on NVIDIA tensor cores with --gemm_sp tf32, or in FP32
+ * emulated on the tensor cores with --gemm_sp bf16x9 (params->gemm_sp).
+ * Those of a 16-bit ("HP") tile read A and B in FP16
  * or BF16 and keep C in FP32 or in that 16-bit type: params->gemm_hp, set
  * with --gemm_hp. hicma_parsec_params_check refuses the types a Cholesky
  * kind does not implement.
@@ -330,6 +331,15 @@ static inline int hicma_gemm_hp_c16(hicma_gemm_hp_t t)
 {
     return HICMA_GEMM_HP_FP16 != t && HICMA_GEMM_HP_BF16 != t;
 }
+
+/** GPU GEMMs of the FP32 tiles (--gemm_sp) */
+typedef enum hicma_gemm_sp_e {
+    HICMA_GEMM_SP_FP32 = 0,       /**< fp32: FP32 operands and arithmetic (default) */
+    HICMA_GEMM_SP_TF32,           /**< tf32: operands rounded to TF32 on NVIDIA tensor cores */
+    HICMA_GEMM_SP_BF16X9,         /**< bf16x9: FP32 emulated on NVIDIA tensor cores, each operand split in three
+                                       BF16 values and the nine products added up (cuBLAS 13); an FP32 result */
+    HICMA_GEMM_SP_COUNT
+} hicma_gemm_sp_t;
 
 /** The --gemm_hp name of t ("fp16", "bf16_c16", ...) */
 const char *hicma_gemm_hp_name(hicma_gemm_hp_t t);
@@ -699,7 +709,7 @@ typedef struct hicma_parsec_params_s {
     int rbf_kernel;           /**< RBF kernel type */
     int order;                /**< Matrix reordering method */
     hicma_gemm_hp_t gemm_hp;  /**< GPU GEMMs of the 16-bit tiles (--gemm_hp) */
-    int gemm_sp_tf32;         /**< 1: GPU GEMMs of the FP32 tiles in TF32 (--gemm_sp tf32) */
+    hicma_gemm_sp_t gemm_sp;  /**< GPU GEMMs of the FP32 tiles (--gemm_sp): fp32, tf32 or bf16x9 */
     char *gemm_hp_arg;        /**< --gemm_hp as given; NULL: not given */
     char *gemm_sp_arg;        /**< --gemm_sp as given; NULL: not given */
     int tensor_gemm;          /**< --tensor_gemm (0.1.0's bitmask) as given; -1: not given */

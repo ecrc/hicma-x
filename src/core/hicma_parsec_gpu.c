@@ -567,7 +567,7 @@ static void hicma_gpu_handles_warmup( const hicma_parsec_params_t *params, parse
                      &d0, C, CUDA_R_64F, mb, CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
         cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, CUDA_R_32F, mb, B, CUDA_R_32F, mb,
                      &s0, C, CUDA_R_32F, mb,
-                     params->gemm_sp_tf32 ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                     hicma_gemm_sp_compute_type(params->gemm_sp), CUBLAS_GEMM_DEFAULT);
         /* 16-bit operands, FP32 C (also the run-time decision's FP16 GEMM) */
         cublasGemmEx(blas[h], CUBLAS_OP_N, CUBLAS_OP_T, mb, mb, mb, &s1, A, CUDA_R_16F, mb, B, CUDA_R_16F, mb,
                      &s0, C, CUDA_R_32F, mb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);

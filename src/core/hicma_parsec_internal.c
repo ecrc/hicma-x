@@ -204,6 +204,8 @@ static int parse_arg_value(const char *arg, int type, void *target) {
 static const char *const hicma_gemm_hp_names[HICMA_GEMM_HP_COUNT] = {
     "fp16", "fp16_c16_acc16", "fp16_c16", "bf16", "bf16_c16"
 };
+/* --gemm_sp names, in hicma_gemm_sp_t order */
+static const char *const hicma_gemm_sp_names[HICMA_GEMM_SP_COUNT] = { "fp32", "tf32", "bf16x9" };
 
 const char *hicma_gemm_hp_name(hicma_gemm_hp_t t)
 {
@@ -216,13 +218,13 @@ static const int hicma_tensor_gemm_bits[HICMA_GEMM_HP_COUNT] = { 0x8, 0x10, 0x80
 #define HICMA_TENSOR_GEMM_FP64_FP32 0x3
 #define HICMA_TENSOR_GEMM_TF32      0x4
 
-/* params->gemm_hp and gemm_sp_tf32 from --tensor_gemm, then --gemm_hp and
+/* params->gemm_hp and gemm_sp from --tensor_gemm, then --gemm_hp and
  * --gemm_sp, which override its parts. NULL, or what is wrong with option
  * *opt, whose value is then in value (size n). */
 static const char *hicma_gemm_types_set(hicma_parsec_params_t *params, const char **opt, char *value, size_t n)
 {
     params->gemm_hp = HICMA_GEMM_HP_FP16;
-    params->gemm_sp_tf32 = 0;
+    params->gemm_sp = HICMA_GEMM_SP_FP32;
     if( params->tensor_gemm >= 0 ) {
         const int hp_bits = params->tensor_gemm & ~(HICMA_TENSOR_GEMM_FP64_FP32 | HICMA_TENSOR_GEMM_TF32);
         int t = 0;
@@ -233,7 +235,7 @@ static const char *hicma_gemm_types_set(hicma_parsec_params_t *params, const cha
             return "give exactly one FP16 GEMM variant (0x8, 0x10, 0x20, 0x40 or 0x80), optionally with 0x4 (TF32); "
                    "or use --gemm_hp and --gemm_sp";
         params->gemm_hp = (hicma_gemm_hp_t)t;
-        params->gemm_sp_tf32 = 0 != (params->tensor_gemm & HICMA_TENSOR_GEMM_TF32);
+        params->gemm_sp = (params->tensor_gemm & HICMA_TENSOR_GEMM_TF32) ? HICMA_GEMM_SP_TF32 : HICMA_GEMM_SP_FP32;
     }
     if( NULL != params->gemm_hp_arg ) {
         int t = 0;
@@ -247,9 +249,15 @@ static const char *hicma_gemm_types_set(hicma_parsec_params_t *params, const cha
     if( NULL != params->gemm_sp_arg ) {
         *opt = "--gemm_sp";
         snprintf(value, n, "%s", params->gemm_sp_arg);
-        if( 0 == strcmp(params->gemm_sp_arg, "tf32") ) params->gemm_sp_tf32 = 1;
-        else if( 0 == strcmp(params->gemm_sp_arg, "fp32") ) params->gemm_sp_tf32 = 0;
-        else return "fp32 or tf32";
+        int t = 0;
+        while( t < HICMA_GEMM_SP_COUNT && strcmp(params->gemm_sp_arg, hicma_gemm_sp_names[t]) ) t++;
+        if( HICMA_GEMM_SP_COUNT == t )
+            return "fp32, tf32 or bf16x9";
+#if !(defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13)
+        if( HICMA_GEMM_SP_BF16X9 == t )
+            return "the FP32 emulation needs a CUDA build with cuBLAS 13 or newer";
+#endif
+        params->gemm_sp = (hicma_gemm_sp_t)t;
     }
     return NULL;
 }
@@ -257,7 +265,7 @@ static const char *hicma_gemm_types_set(hicma_parsec_params_t *params, const cha
 /* 0.1.0's --tensor_gemm value of the GEMM types in use, for the summary line */
 static int hicma_tensor_gemm_mask(const hicma_parsec_params_t *params)
 {
-    return HICMA_TENSOR_GEMM_FP64_FP32 | (params->gemm_sp_tf32 ? HICMA_TENSOR_GEMM_TF32 : 0)
+    return HICMA_TENSOR_GEMM_FP64_FP32 | (HICMA_GEMM_SP_TF32 == params->gemm_sp ? HICMA_TENSOR_GEMM_TF32 : 0)
            | hicma_tensor_gemm_bits[params->gemm_hp];
 }
 
@@ -381,7 +389,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"order", "No, Morton, or Hilbert ordering (0, 1, or 2, respectively)", 0, &params->order},
         {"density", "Density of sphere packing for rbf application. Use -1 for random distribution", 1, &params->density},
         {"gemm_hp", "GPU GEMMs of the 16-bit tiles: fp16 (FP16 A and B, FP32 C and accumulation; default), fp16_c16_acc16 (FP16 A, B and C, FP16 accumulation), bf16 (BF16 A and B, FP32 C and accumulation), bf16_c16 (BF16 A, B and C, FP32 accumulation), fp16_c16 (FP16 A, B and C, FP32 accumulation; TRMM only)", 2, &params->gemm_hp_arg},
-        {"gemm_sp", "GPU GEMMs of the FP32 tiles: fp32 (default) or tf32 (NVIDIA tensor cores)", 2, &params->gemm_sp_arg},
+        {"gemm_sp", "GPU GEMMs of the FP32 tiles: fp32 (default), tf32 (NVIDIA tensor cores, operands rounded to TF32) or bf16x9 (FP32 emulated on NVIDIA tensor cores with three BF16 values per operand: an FP32 result, faster; cuBLAS 13 or newer)", 2, &params->gemm_sp_arg},
         {"tensor_gemm", "0.1.0's bitmask for both: one of 0x8 (fp16), 0x10 (fp16_c16_acc16), 0x20 (bf16), 0x40 (bf16_c16) and 0x80 (fp16_c16), plus 0x4 for tf32; 0x1 and 0x2 are accepted and ignored. --gemm_hp and --gemm_sp override its parts", 0, &params->tensor_gemm},
         {"datatype_convert", "Convert datatype: 0=receiver convert always, 1=sender convert always (only in DENSE_MP_BAND), 2=adaptive", 0, &params->datatype_convert},
         {"band_size_termination", "--auto_band on CPUs: widen the dense band while the TLR operations of the next band times this factor exceed the dense ones (default 0.67); with GPUs the factor comes from the GPU/CPU performance model and this value is ignored", 1, &params->band_size_auto_tuning_termination},
@@ -857,7 +865,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     
     // GPU and tensor computation settings - control GPU acceleration
     params->gemm_hp = HICMA_GEMM_HP_FP16;   // GPU GEMMs of the 16-bit tiles (--gemm_hp)
-    params->gemm_sp_tf32 = 0;               // GPU GEMMs of the FP32 tiles in FP32 (--gemm_sp)
+    params->gemm_sp = HICMA_GEMM_SP_FP32;   // GPU GEMMs of the FP32 tiles in FP32 (--gemm_sp)
     params->gemm_hp_arg = NULL;
     params->gemm_sp_arg = NULL;
     params->tensor_gemm = -1;               // --tensor_gemm (0.1.0), unset
@@ -915,11 +923,11 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
             exit(1);
         }
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* AMD GPUs have no TF32: the FP32 GEMMs stay in FP32 */
-        if( params->gemm_sp_tf32 ) {
+        /* AMD GPUs have no TF32 and no FP32 emulation: the FP32 GEMMs stay in FP32 */
+        if( HICMA_GEMM_SP_FP32 != params->gemm_sp ) {
             if( params->gpus > 0 && 0 == params->rank )
-                fprintf(stderr, YEL "TF32 is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET);
-            params->gemm_sp_tf32 = 0;
+                fprintf(stderr, YEL "--gemm_sp %s is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET, hicma_gemm_sp_names[params->gemm_sp]);
+            params->gemm_sp = HICMA_GEMM_SP_FP32;
         }
 #endif
     }
@@ -1942,7 +1950,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
         printf("max_rank=%d gen=%d comp=%d\n", params->maxrank, params->genmaxrank, params->compmaxrank);
         printf("auto_band=%d sparse=%d kind_of_cholesky=%d gemm_hp=%s gemm_sp=%s datatype_convert=%d left_looking=%d stochastic_rounding=%d\n",
                params->auto_band, params->sparse, params->kind_of_cholesky, hicma_gemm_hp_name(params->gemm_hp),
-               params->gemm_sp_tf32 ? "tf32" : "fp32",
+               hicma_gemm_sp_names[params->gemm_sp],
                params->datatype_convert, params->left_looking, params->enable_stochastic_rounding);
         printf("fp8= %d fp8_enabled= %d fp8_scaling= %d operand_cache= %d flush_subnormals= %d\n", params->fp8, params->fp8_enabled, params->fp8_scaling, params->operand_cache, params->flush_subnormals);
         printf("mx_format= %s mx_native= %d lp_eps= %g\n", hicma_mx_formats[params->mx_format].name, params->mx_native, params->lp_eps);

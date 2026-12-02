@@ -3851,7 +3851,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier for matrix C
  * @param[in,out] C Pointer to matrix C data on GPU (result matrix)
  * @param[in] ldc Leading dimension of matrix C
- * @param[in] tf32 1: compute in TF32 on the tensor cores (--gemm_sp tf32), 0: in FP32
+ * @param[in] sp --gemm_sp: FP32, TF32 on the tensor cores, or FP32 emulated by 3 x BF16 on them
  * 
  * @return cuBLAS status code indicating success or failure
  */
@@ -3863,14 +3863,14 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                            const float           *B, int ldb,
                            const float           *beta,
                            float           *C, int ldc,
-                           int tf32) {
+                           hicma_gemm_sp_t sp) {
 
     return cublasGemmEx(handle, transa, transb,
             m, n, k,
             alpha, A, CUDA_R_32F, lda,
                    B, CUDA_R_32F, ldb,
             beta,  C, CUDA_R_32F, ldc,
-            tf32 ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F,
+            hicma_gemm_sp_compute_type(sp),
             CUBLAS_GEMM_DEFAULT);
 }
 
@@ -4481,7 +4481,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                 &alpha, A_use, ldam,
                         B_use, ldan,
                 &beta,  C,     ldam,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
     }
     /* If 16-bit GEMM: FP16 or BF16 operands, C in FP32 or 16 bits (--gemm_hp) */
     else if( DENSE_HP == params_tlr->decisions[n*descA->lmt+m] ) {
@@ -4935,7 +4935,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                     &alpha, A_use, CUDA_R_32F, ldam,
                     B_use, CUDA_R_32F, ldan,
                     &beta,  C_s,   CUDA_R_32F, ldam,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    /* --gemm_sp bf16x9 also here; tf32 is not applied in this GEMM */
+                    HICMA_GEMM_SP_BF16X9 == params_tlr->gemm_sp ? hicma_gemm_sp_compute_type(params_tlr->gemm_sp) : CUBLAS_COMPUTE_32F,
+                    CUBLAS_GEMM_DEFAULT);
             if( CUBLAS_STATUS_SUCCESS != status ) {
                 fprintf(stderr, "cublasGemmEx failed in runtime-decision GEMM: cublas status %d\n", (int)status);
                 HICMA_GPU_TIME_RETURN;
@@ -4948,7 +4950,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                     &alpha, A_use, CUDA_R_32F, ldam,
                     B_use, CUDA_R_32F, ldan,
                     &beta,  C,     CUDA_R_32F, ldam,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    /* --gemm_sp bf16x9 also here; tf32 is not applied in this GEMM */
+                    HICMA_GEMM_SP_BF16X9 == params_tlr->gemm_sp ? hicma_gemm_sp_compute_type(params_tlr->gemm_sp) : CUBLAS_COMPUTE_32F,
+                    CUBLAS_GEMM_DEFAULT);
             if( CUBLAS_STATUS_SUCCESS != status ) {
                 fprintf(stderr, "cublasGemmEx failed in runtime-decision GEMM: cublas status %d\n", (int)status);
                 HICMA_GPU_TIME_RETURN;
@@ -5325,7 +5329,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av         /*A(m, k)*/, descA->mb,
                 B_use      /*A(n, m)*/, descA->mb,
                 &beta,  buffer_mbr /*A(k, n)*/, Arank,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
         /* C = C - Au * tmp_mbr */
         alpha = -1.0f;
@@ -5336,7 +5340,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Au         /*A(m, k)*/, descA->mb,
                         buffer_mbr /*A(k, n)*/, Arank,
                 &beta,  C          /*A(m, n)*/, descA->mb,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
     } else {
         /* Convert datatype, A */
@@ -5600,7 +5604,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av        /*A(k, m)*/, descA->mb,
                         Bv        /*A(k, n)*/, descA->mb,
                 &beta, buffer_rr  /*A(m, n)*/, Arank,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
         if( Arank > Brank ) {
             /* tmp_mbr = Au * tmp_rr */
@@ -5611,7 +5615,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_rr  /*A(k, n)*/, Arank,
                     &beta,  buffer_mbr /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
             /* C = C - tmp_mbr * trans(Bu) */
             alpha = -1.0f;
@@ -5621,7 +5625,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_mbr /*A(m, k)*/, descA->mb,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
         } else {
             /* tmp_mbr = tmp_rr * trans(Bu) */
@@ -5632,7 +5636,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_rr  /*A(m, k)*/, Arank,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  buffer_mbr /*A(m, n)*/, Arank,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
             /* C = C - Au * tmp_mbr */
             alpha = -1.0;
@@ -5642,7 +5646,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_mbr /*A(k, n)*/, Arank,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
         }
 
     }
