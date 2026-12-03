@@ -1,30 +1,31 @@
 # HiCMA-X on GB200: six configurations for applications
 
-For the application side (ExaGeoStat): which flags, how to run them, what to expect. Measured on 2 December 2026 on `main` at `6b181e8` with the two options of section 1 added.
+For the application side (ExaGeoStat): which flags, how to run them, what to expect. Measured on 2 and 3 December 2026 on `main` at `6b181e8` with the two options of section 1 added.
 Accuracy comes first in every choice; throughput is given after it.
 
 ## 1. What the configurations use
 
-- The casts (OmniCast) and the operand cache (`--operand_cache`, on by default) that `main` has since pull request 14. Base, Tuned and Tuned-MX all run with them.
+- The casts (OmniCast) that `main` has since pull request 14: all six configurations.
+- The operand cache of `main` (`--operand_cache`, on by default): Tuned and Tuned-MX. The base runs without it (`--operand_cache 0`).
 - `--gemm_sp bf16x9`: the FP32 GEMMs emulated on tensor cores (Tuned and Tuned-MX).
 - `--mx_format mxfp8`: MXFP8 in place of the FP8 tier (Tuned-MX).
 - `--check --check_tol 1` in the accuracy runs: `--check` ends with an error when the residual is above `--check_tol` (default: the request), and some configurations end above the request (section 4).
-- The code before pull request 14, commit `6e987e3`, is the code of the paper "Right Precision, Right Place". It is a reference column in section 5: same residuals, and `main` is 1.01 to 1.20 times as fast where both factorize.
+- The code before pull request 14, commit `6e987e3`, is the code of the paper "Right Precision, Right Place". It is a reference column in section 5: same residuals, and the base is 1.01 to 1.15 times as fast where both factorize.
 
 ## 2. The six configurations
 
 | Name | Code | Tier below FP16 | Decisions |
 |---|---|---|---|
-| Offline-base | this tree, without the two options | FP8, unscaled (the FP8 of the paper) | before the factorization |
+| Offline-base | this tree, without the two options and without the operand cache | FP8, unscaled (the FP8 of the paper) | before the factorization |
 | Online-base | the same | FP8, unscaled | per GEMM at run time |
 | Offline-Tuned | this tree | FP8, unscaled | before the factorization |
 | Online-Tuned | this tree | FP8, unscaled | per GEMM at run time |
 | Offline-Tuned-MX | this tree | MXFP8 | before the factorization |
 | Online-Tuned-MX | this tree | MXFP8 | per GEMM at run time |
 
-- All six run from one tree. The base is the tree without `--mx_format` and `--gemm_sp`. Its numbers were measured on `main` at `6b181e8`, before the two options were added; with the default tier the two give the same residual to all digits in 8 of 8 cases.
-- Base is the precision tiers of the paper (FP64, FP32, FP16, unscaled FP8) with the casts and the operand cache of `main`.
-- Tuned is the base plus the FP32 GEMMs emulated on tensor cores.
+- All six run from one tree. The base is the tree without `--mx_format` and `--gemm_sp`, run with `--operand_cache 0`. Its numbers were measured on `main` at `6b181e8`, before the two options were added; with the default tier the two give the same residual to all digits in 8 of 8 cases.
+- Base is the precision tiers of the paper (FP64, FP32, FP16, unscaled FP8) with the casts of `main` and without its operand cache (`--operand_cache 0`).
+- Tuned is the base plus the operand cache and the FP32 GEMMs emulated on tensor cores.
 - Tuned-MX is Tuned with MXFP8 in place of the unscaled FP8.
 - Reference, not a seventh configuration: the base flags on commit `6e987e3`, the code before pull request 14 (section 5).
 - Left out: FP8 scaled per tile (the default tier of the code), and NVFP4.
@@ -63,8 +64,8 @@ From the build directory, without `mpirun`:
 
 | Name | Flags of the configuration |
 |---|---|
-| Offline-base | `--adaptive_decision_runtime 0 --kind_of_cholesky 8 --fp8_scaling 0` |
-| Online-base | `--adaptive_decision_runtime 1 --fp8_scaling 0` |
+| Offline-base | `--adaptive_decision_runtime 0 --kind_of_cholesky 8 --fp8_scaling 0 --operand_cache 0` |
+| Online-base | `--adaptive_decision_runtime 1 --fp8_scaling 0 --operand_cache 0` |
 | Offline-Tuned | `--adaptive_decision_runtime 0 --kind_of_cholesky 8 --fp8_scaling 0 --gemm_sp bf16x9` |
 | Online-Tuned | `--adaptive_decision_runtime 1 --fp8_scaling 0 --gemm_sp bf16x9` |
 | Offline-Tuned-MX | `--adaptive_decision_runtime 0 --kind_of_cholesky 8 --mx_format mxfp8 --gemm_sp bf16x9` |
@@ -102,7 +103,7 @@ The flags are read by `hicma_parsec_init(argc, argv, ...)`: pass them in `argv`.
 | `--fp8_scaling 0` | the FP8 tier without a scale per tile, as in the paper | base and Tuned | it is the tier of the baseline; it loses positive definiteness at loose accuracy (tables below) |
 | `--mx_format mxfp8` | the tier below FP16 in MXFP8 (blocks of 32 entries, a power-of-two scale per block) | Tuned-MX | factorizes at every accuracy |
 | `--gemm_sp bf16x9` | the FP32 GEMMs emulated on tensor cores, three BF16 values per operand | Tuned and Tuned-MX | section 7 |
-| `--operand_cache` | converted GEMM operands kept per GPU | default (on) | same residual with the cache off (`--operand_cache 0`), and slower at loose accuracy |
+| `--operand_cache 0` | switches off the cache of converted GEMM operands, which is kept per GPU and on by default | base only; Tuned and Tuned-MX keep the default | the base stays without it. Same residual with and without, to all digits in 6 of the 6 cases that factorize at N = 40,960; the cache alone is worth 0.1 to 3.8 % where the base factorizes |
 
 ## 4. Accuracy: relative error ||A - L L^T|| / ||A|| at N = 40,960
 
@@ -122,27 +123,27 @@ Lower is better. Measured on GB200, one GPU; the residual does not depend on the
 
 ## 5. Throughput: Tflop/s at N = 143,360 on one GPU
 
-One batch on one node, four runs at once, one run each. GPU clock set to 1965 MHz; 39 of 377 samples under load were below it (1,042 to 1,905 MHz, median 1,320), with a power peak of 1.18 kW of the 1.2 kW limit. Higher is better.
+One batch on one node, four runs at once, one run each. GPU clock set to 1965 MHz; 39 of 377 samples under load were below it (1,042 to 1,905 MHz, median 1,320), with a power peak of 1.18 kW of the 1.2 kW limit. The base columns are from a second batch on the same node on 3 December, with `--operand_cache 0`: median of four runs. In that batch the base flags with the cache give the values of the first batch within 0.4 %. Higher is better.
 
 | Requested | Offline-base | Online-base | Offline-Tuned | Online-Tuned | Offline-Tuned-MX | Online-Tuned-MX |
 |---|---|---|---|---|---|---|
 | 1e-2 | fails | fails | fails | fails | 418.2 | 340.8 |
-| 1e-4 | 101.2 | fails | 182.7 | fails | 179.9 | 330.6 |
-| 1e-6 | 60.4 | 129.6 | 113.3 | 227.9 | 108.7 | 219.9 |
-| 1e-8 | 44.2 | 68.0 | 53.4 | 112.1 | 53.4 | 110.7 |
+| 1e-4 | 99.4 | fails | 182.7 | fails | 179.9 | 330.6 |
+| 1e-6 | 60.3 | 124.3 | 113.3 | 227.9 | 108.7 | 219.9 |
+| 1e-8 | 44.0 | 67.1 | 53.4 | 112.1 | 53.4 | 110.7 |
 
 With the code of the paper as a reference (OFFLINE / ONLINE):
 
 | Requested | base flags on `6e987e3`, the code of the paper | base | Tuned | Tuned-MX |
 |---|---|---|---|---|
 | 1e-2 | fails / fails | fails / fails | fails / fails | 418.2 / 340.8 |
-| 1e-4 | 93.4 / fails | 101.2 / fails | 182.7 / fails | 179.9 / 330.6 |
-| 1e-6 | 59.8 / 108.1 | 60.4 / 129.6 | 113.3 / 227.9 | 108.7 / 219.9 |
-| 1e-8 | 43.2 / 64.6 | 44.2 / 68.0 | 53.4 / 112.1 | 53.4 / 110.7 |
+| 1e-4 | 93.4 / fails | 99.4 / fails | 182.7 / fails | 179.9 / 330.6 |
+| 1e-6 | 59.8 / 108.1 | 60.3 / 124.3 | 113.3 / 227.9 | 108.7 / 219.9 |
+| 1e-8 | 43.2 / 64.6 | 44.0 / 67.1 | 53.4 / 112.1 | 53.4 / 110.7 |
 
 - "fails": not positive definite at this size. Base, Tuned and the code of the paper fail in the same cases: 1e-2 OFFLINE, 1e-2 ONLINE, 1e-4 ONLINE.
-- Tuned over base: 1.21 to 1.88 times. This is `--gemm_sp bf16x9`.
-- Base over the code of the paper where both factorize: 1.01 to 1.20 times. This is pull request 14 (casts, operand cache). It is small here because the cases where casts dominate, 1e-2 and 1e-4 ONLINE, fail with the unscaled FP8 on either code.
+- Tuned over base: 1.21 to 1.88 times. Nearly all of it is `--gemm_sp bf16x9`: the operand cache alone is worth 0.1 to 3.8 % in these cases (base flags with and without it, same batch).
+- Base over the code of the paper where both factorize: 1.01 to 1.15 times. This is the casts of pull request 14; the base runs without its operand cache. It is small here because the cases where casts dominate, 1e-2 and 1e-4 ONLINE, fail with the unscaled FP8 on either code.
 - Tuned over the code of the paper: 1.24 to 2.11 times.
 - Tuned-MX over Tuned where both factorize: 0.96 to 1.00 times. Single runs differ by several percent (about one run in eight was up to 13 % slow in repeats), so read the two as level; Tuned-MX is the one that also runs at 1e-2 and at 1e-4 ONLINE.
 - With the emulated FP32 GEMMs a GPU draws close to its 1.2 kW limit and can lower its clock by itself for seconds at a time; the numbers include that.
