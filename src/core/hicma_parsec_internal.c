@@ -923,10 +923,11 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
             exit(1);
         }
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* AMD GPUs have no TF32 and no FP32 emulation: the FP32 GEMMs stay in FP32 */
-        if( HICMA_GEMM_SP_FP32 != params->gemm_sp ) {
+        /* AMD GPUs have no TF32: the FP32 GEMMs stay in FP32 (bf16x9 is
+         * refused above: it needs cuBLAS 13) */
+        if( HICMA_GEMM_SP_TF32 == params->gemm_sp ) {
             if( params->gpus > 0 && 0 == params->rank )
-                fprintf(stderr, YEL "--gemm_sp %s is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET, hicma_gemm_sp_names[params->gemm_sp]);
+                fprintf(stderr, YEL "TF32 is not available on HIP: FP32 tiles use FP32 GEMMs\n" RESET);
             params->gemm_sp = HICMA_GEMM_SP_FP32;
         }
 #endif
@@ -1498,6 +1499,15 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
             exit(1);
         }
     }
+    /* It is the format of the FP8 tier: a run without that tier would ignore it */
+    if( HICMA_MX_NONE != params->mx_format && !(fp8_kind && params->fp8) ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--mx_format %s needs the FP8 tier: --kind_of_cholesky 8, 9 or 10 "
+                    "(or --adaptive_decision_runtime 1), without --fp8 0\n" RESET,
+                    hicma_mx_formats[params->mx_format].name);
+        }
+        exit(1);
+    }
     params->lp_eps = (HICMA_MX_NONE != params->mx_format) ? hicma_mx_formats[params->mx_format].u : EPS_FP8;
 
     /* The block-scaled GEMMs need compute capability 10.0 on every GPU of
@@ -1516,7 +1526,7 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
         MPI_Allreduce(MPI_IN_PLACE, &mx_gpus_ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
     }
 #endif
-    if( HICMA_MX_NONE != params->mx_format && fp8_kind && params->fp8 && !mx_gpus_ok ) {
+    if( HICMA_MX_NONE != params->mx_format && !mx_gpus_ok ) {
         if( 0 == params->rank ) {
             fprintf(stderr, RED "--mx_format %s needs compute capability 10.0 on every GPU and a build with CUDA 12.9 or newer\n" RESET,
                     hicma_mx_formats[params->mx_format].name);
@@ -2014,6 +2024,7 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lu %lu %lu %lu %lu %lu %lu ", params->nb_gemms[DENSE_DP*params->counter_stride], params->nb_gemms[DENSE_SP*params->counter_stride], params->nb_gemms[DENSE_HP*params->counter_stride], params->nb_gemms[LOW_RANK_DP*params->counter_stride], params->nb_gemms[LOW_RANK_SP*params->counter_stride], params->nb_gemms[DENSE_FP8*params->counter_stride], params->nb_datatype_conversions[0]);
         printf("%d ", params->arena_pinned_memory);
         printf("%d ", params->accumulation_fp32);
+        printf("%s %s ", hicma_gemm_sp_names[params->gemm_sp], hicma_mx_formats[params->mx_format].name);
         printf("GITHASH:%s ", HICMA_PARSEC_REVISION);
         printf("\"");
         for(int i = 0; i < argc; i++){
