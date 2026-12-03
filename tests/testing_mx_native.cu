@@ -8,7 +8,10 @@
  *        value (hicma_mx_quantize_GPU, hicma_nvfp4_quantize_GPU). The two
  *        multiply the same values and differ by the order of the FP32
  *        accumulation. Full tiles and the edge tiles of a Cholesky trailing
- *        update, from FP64, FP32 and FP16 sources.
+ *        update, from FP64, FP32 and FP16 sources. Then the same GEMMs on
+ *        operands encoded once and kept (hicma_mx_operand_encode,
+ *        hicma_mx_gemm_operands: the path of the GPU operand cache), which
+ *        must give the same bits.
  *
  *        Before that, on any CUDA GPU: the codes and scales of the encoders
  *        against the values of the rounding by value (MXFP8) and against the
@@ -152,10 +155,62 @@ static void check_gemm(cublasHandle_t cb, cudaStream_t stream, hicma_mx_gemm_t *
     }
     /* FP32 accumulation of k products in two orders */
     const double err = sqrt(diff / prod);
-    const bool ok = (0 == rc) && pad_ok && err <= 1.0e-5;
-    printf("%-4s %-10s m=%-5d n=%-5d k=%-5d ldc=%-5d A:%d B:%d bytes  ||native - by value||/||A B^T|| = %.3e%s%s\n",
+
+    /* The operands a factorization keeps: encoded once by
+     * hicma_mx_operand_encode (a slot of the GPU operand cache) and multiplied
+     * by hicma_mx_gemm_operands. Both kept, then one kept next to one encoded
+     * for this GEMM (a cache without a free slot), then the GEMM that encodes
+     * both again on the same state: each must give the bits of the GEMM
+     * above. The slots start as 0xEE with a guard behind them. */
+    const size_t guard = 256;
+    const size_t bytes[2] = { hicma_mx_operand_bytes(format, m, k), hicma_mx_operand_bytes(format, n, k) };
+    uint8_t *enc[2];
+    for( int w = 0; w < 2; w++ ) {
+        CUDA_OK(cudaMalloc((void **)&enc[w], bytes[w] + guard));
+        CUDA_OK(cudaMemset(enc[w], 0xEE, bytes[w] + guard));
+    }
+    /* Rows that are no multiple of 4 have no encoded operand: refused */
+    const int kept[2] = { 0 == hicma_mx_operand_encode(format, a_size, m, k, dA, m, enc[0], stream),
+                          0 == hicma_mx_operand_encode(format, b_size, n, k, dB, n, enc[1], stream) };
+    bool kept_ok = (kept[0] == (0 == m % 4)) && (kept[1] == (0 == n % 4));
+    int kept_gemms = 0;
+    size_t kept_diff = 0;
+    std::vector<float> Ck(C0.size());
+    for( int v = 0; v < 4; v++ ) {   /* 0: both kept, 1: A kept, 2: B kept, 3: none (hicma_mx_gemm again) */
+        const int useA = (0 == v || 1 == v), useB = (0 == v || 2 == v);
+        if( (useA && !kept[0]) || (useB && !kept[1]) ) continue;
+        CUDA_OK(cudaMemcpy(dCe, C0.data(), C0.size() * 4, cudaMemcpyHostToDevice));
+        int rk;
+        if( 3 == v ) {
+            rk = hicma_mx_gemm(plan, m, n, k, alpha, dA, a_size, m, dB, b_size, n, beta, dCe, ldc, stream);
+        } else {
+            rk = 0;
+            if( !useA ) rk = hicma_mx_gemm_set_operand(plan, 0, a_size, m, k, dA, m, stream);
+            if( !useB && 0 == rk ) rk = hicma_mx_gemm_set_operand(plan, 1, b_size, n, k, dB, n, stream);
+            if( 0 == rk ) rk = hicma_mx_gemm_operands(plan, m, n, k, alpha, useA ? enc[0] : NULL, useB ? enc[1] : NULL,
+                                                     beta, dCe, ldc, stream);
+        }
+        CUDA_OK(cudaStreamSynchronize(stream));
+        CUDA_OK(cudaMemcpy(Ck.data(), dCe, C0.size() * 4, cudaMemcpyDeviceToHost));
+        if( 0 != rk ) kept_ok = false;
+        for( size_t l = 0; l < Ck.size(); l++ ) kept_diff += (0 != memcmp(&Ck[l], &Cn[l], 4));
+        kept_gemms++;
+    }
+    for( int w = 0; w < 2; w++ ) {
+        std::vector<uint8_t> g(guard);
+        CUDA_OK(cudaMemcpy(g.data(), enc[w] + bytes[w], guard, cudaMemcpyDeviceToHost));
+        for( uint8_t b : g ) if( 0xEE != b ) kept_ok = false;
+        cudaFree(enc[w]);
+    }
+    kept_ok = kept_ok && 0 == kept_diff;
+
+    const bool ok = (0 == rc) && pad_ok && err <= 1.0e-5 && kept_ok;
+    printf("%-4s %-10s m=%-5d n=%-5d k=%-5d ldc=%-5d A:%d B:%d bytes  ||native - by value||/||A B^T|| = %.3e%s%s; "
+           "kept operands (A %s, B %s): %d GEMMs, %zu entries differ%s\n",
             ok ? "PASS" : "FAIL", hicma_mx_formats[format].name,
-            m, n, k, ldc, a_size, b_size, err, 0 == rc ? "" : "  (GEMM failed)", pad_ok ? "" : "  (wrote past the rows of C)");
+            m, n, k, ldc, a_size, b_size, err, 0 == rc ? "" : "  (GEMM failed)", pad_ok ? "" : "  (wrote past the rows of C)",
+            kept[0] ? "yes" : "no", kept[1] ? "yes" : "no", kept_gemms, kept_diff,
+            kept_ok ? "" : (0 == kept_diff ? "  (a kept GEMM failed, or an operand was written past its bytes)" : ""));
     if( !ok ) nb_failed++;
 
     cudaFree(dA); cudaFree(dB); cudaFree(dAq); cudaFree(dBq); cudaFree(dCn); cudaFree(dCe);

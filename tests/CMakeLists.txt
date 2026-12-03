@@ -205,6 +205,11 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         hicma_add_test(gpu_band_hp_fp16acc   1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check_tol 1e-4)
         # Stochastic rounding in the GPU Cholesky (kind 5; kinds 8 to 10 refuse it)
         hicma_add_test(gpu_dense_adaptive_sr 1 ${P} ${G} --adaptive_decision 1 --enable_stochastic_rounding 1)
+        # Block-scaled formats of --mx_format: the encoders against the host on
+        # any CUDA GPU; the GEMMs, also on operands kept encoded as in the GPU
+        # operand cache, on compute capability 10.0 (skipped elsewhere)
+        hicma_add_test(gpu_mx_quant          1 $<TARGET_FILE:testing_mx_quant>)
+        hicma_add_test(gpu_mx_native         1 $<TARGET_FILE:testing_mx_native>)
         # kind 1 version of gpu_tlr_hp_band (static FP16 band with low-rank tiles)
         hicma_add_test(gpu_tlr_mp_hp_band    1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 1
                        --band_dense 4 --band_dense_dp 1 --band_dense_sp 2 --fixedacc 1e-4 --maxrank 256 --check_tol 3e-4)
