@@ -40,9 +40,13 @@
 
 /* Shapes of C a stream sees: full tiles and the tiles of the last row */
 #define MX_LT_PLANS 8
-/* cuBLASLt takes block-scaled FP8 operands in the layout of the tile when
- * their rows are a multiple of 4, with a leading dimension that is a multiple
- * of 16 (cuBLAS 13.2); 128 is the padding of the other dimension */
+/* cuBLASLt takes block-scaled FP8 operands in the layout of the tile ("NT")
+ * when their rows are a multiple of 4, with a leading dimension that is a
+ * multiple of 16; 128 is the padding of the other dimension. Its manual
+ * limits FP8 to transposed A and plain B ("TN") on compute capabilities 8.9,
+ * 9.0 and 12.x only, from release 12.9 on; run here with cuBLAS 13.1 and
+ * 13.2. HiCMA-X runs one GEMM per tile shape before the factorization and
+ * refuses the option if cuBLASLt has no algorithm (hicma_gpu_mx_warmup). */
 #define MX_LT_OWN(rows) (0 == (rows) % 4)
 #define MX_LT_LDR(rows) (((rows) + 127) / 128 * 128)
 

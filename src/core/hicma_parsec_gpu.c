@@ -653,6 +653,37 @@ static void hicma_gpu_conversions_warmup( const hicma_parsec_params_t *params, p
     cudaStreamSynchronize(stream);
 }
 
+#if HAVE_FP8
+/* --mx_format: one block-scaled GEMM per tile shape of the run on a stream
+ * (full tiles, and those of the last row when N is no multiple of NB), with
+ * operands encoded from FP64, FP32 and FP16. cuBLASLt chooses the algorithm
+ * of a shape at its first GEMM (cublasLtMatmulAlgoGetHeuristic, kept in the
+ * state of the stream) and CUDA loads the encode kernels at their first
+ * launch: both happen here, not in the first factorization. A cuBLASLt
+ * without an algorithm for these operands stops the run here, with the
+ * reason, where it used to abort in the first block-scaled GEMM. A, B and C
+ * are the scratch buffers of the stream; they are zero on return.
+ * Returns 0, or -1 when cuBLASLt has no block-scaled GEMM for the tiles. */
+static int hicma_gpu_mx_warmup( const hicma_parsec_params_t *params, parsec_potrf_stream_workspace_t *sw,
+                                cudaStream_t stream, int mb, int nb )
+{
+    void *A = sw->gpu_buffer_A, *B = sw->gpu_buffer_B, *C = sw->gpu_buffer_C;
+    const int rows[2] = { mb, params->N % mb };
+    int rc = 0;
+    if( NULL == sw->mx_gemm || NULL == A || NULL == B || NULL == C ) return 0;
+    cudaMemsetAsync(A, 0, (size_t)mb * nb * sizeof(double), stream);
+    cudaMemsetAsync(B, 0, (size_t)mb * nb * sizeof(double), stream);
+    for( int s = 0; s < 2 && 0 == rc; s++ ) {
+        if( rows[s] <= 0 ) continue;
+        rc = hicma_mx_gemm(sw->mx_gemm, rows[s], mb, nb, 1.0f, A, 8, mb, B, 4, mb, 0.0f, (float *)C, mb, stream);
+    }
+    if( 0 == rc ) rc = hicma_mx_gemm_set_operand(sw->mx_gemm, 0, 2, mb, nb, A, mb, stream);
+    cudaMemsetAsync(C, 0, (size_t)mb * mb * sizeof(float), stream);
+    cudaStreamSynchronize(stream);
+    return rc;
+}
+#endif
+
 /**
  * @brief Initialize GPU temporary buffer
  *
@@ -742,11 +773,11 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
              * not allocated */
             if( params->mx_native ) {
                 /* --mx_format: the codes and scales of the two operands of a
-                 * GEMM and the cuBLASLt handles, for tiles of mb x mb. No
+                 * GEMM and the cuBLASLt handles, for tiles of mb x nb. No
                  * per-tile-scaled FP8 GEMM runs. */
                 HICMA_GPU_HANDLE_CHECK(0 == hicma_mx_gemm_create(
                             &data->ws_gpu->gpu_workspace[i].stream_workspace[j].mx_gemm,
-                            params->mx_format, mb, mb), "block-scaled GEMM setup");
+                            params->mx_format, mb, nb), "block-scaled GEMM setup");
             } else if( params->fp8_enabled ) {
                 // lightHandle
                 cublasLtHandle_t lightHandle;
@@ -933,6 +964,17 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
                                              data->ws_gpu->gpu_workspace[i].stream_workspace[j].gpu_buffer_A,
                                              data->ws_gpu->gpu_workspace[i].stream_workspace[j].gpu_buffer_B,
                                              cuda_stream->cuda_stream);
+#if HAVE_FP8
+            if( params->mx_native
+                    && 0 != hicma_gpu_mx_warmup(params, &data->ws_gpu->gpu_workspace[i].stream_workspace[j],
+                                                cuda_stream->cuda_stream, mb, nb) ) {
+                fprintf(stderr, "--mx_format %s: this cuBLASLt (version %zu; built with %d.%d) has no block-scaled "
+                        "GEMM for tiles of %d x %d on GPU %d; tested with cuBLAS 13.1 and 13.2 (CUDA 13.0.2 and 13.1)\n",
+                        hicma_mx_formats[params->mx_format].name, cublasLtGetVersion(),
+                        CUBLAS_VER_MAJOR, CUBLAS_VER_MINOR, mb, nb, cuda_device->cuda_index);
+                exit(1);
+            }
+#endif
         }
 
         /* GEMM operand caches shared by the device's streams; device memory
