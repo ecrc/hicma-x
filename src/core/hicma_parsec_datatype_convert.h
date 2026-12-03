@@ -937,6 +937,9 @@ void hicma_parsec_fp8_operand_GPU(omnicast_dtype_t src_type, int nrows, int ncol
  * scale unless 1. dst_type OMNICAST_FP8_E4M3: the FP8 GEMM operand of
  * hicma_parsec_fp8_operand_GPU (transposed, padded to hicma_fp8_ld(mb),
  * scaled per tile if fp8_scaling, scale at hicma_fp8_tile_scale(buf, mb)).
+ * mx_format other than HICMA_MX_NONE: the operand of a block-scaled GEMM
+ * (hicma_mx_operand_encode: codes, block scales, and the scale of the tile
+ * for NVFP4) whatever dst_type says.
  */
 typedef struct hicma_operand_conv_s {
     omnicast_dtype_t src_type, dst_type;
@@ -946,6 +949,7 @@ typedef struct hicma_operand_conv_s {
     uint64_t seed;
     float scale;
     int fp8_scaling;
+    int mx_format;
 } hicma_operand_conv_t;
 
 /** @brief Run the conversion cv into T (leading dimension mb) on stream */

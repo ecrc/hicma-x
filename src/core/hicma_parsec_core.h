@@ -568,6 +568,22 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
                                       double *C, int ldc);
 
 /**
+ * @brief Compute type of an FP32 GEMM for --gemm_sp (hicma_gemm_sp_t)
+ *
+ * A macro, so that it also builds on HIP, where the compute types are data
+ * types (hicma_parsec_hip_cuda.h). bf16x9 exists with cuBLAS 13 only and is
+ * refused at start-up otherwise, on HIP too.
+ */
+#if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_BF16X9 == (sp) ? CUBLAS_COMPUTE_32F_EMULATED_16BFX9 : \
+     HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
+#else
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
+#endif
+
+/**
  * @brief GPU implementation of single precision GEMM
  * 
  * @param[in] handle cuBLAS handle
@@ -584,7 +600,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier
  * @param[out] C Result matrix
  * @param[in] ldc Leading dimension of C
- * @param[in] tf32 1: TF32 tensor cores (--gemm_sp tf32), 0: FP32
+ * @param[in] sp --gemm_sp: FP32, TF32 on the tensor cores, or FP32 emulated by 3 x BF16
  * @return cuBLAS status
  */
 cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
@@ -595,7 +611,7 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                                       const float *B, int ldb,
                                       const float *beta,
                                       float *C, int ldc,
-                                      int tf32);
+                                      hicma_gemm_sp_t sp);
 
 /**
  * @brief GPU implementation of Cholesky factorization (POTRF)

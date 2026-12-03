@@ -362,6 +362,41 @@ static void hicma_operand_release(hicma_operand_hold_t *hold, int sidx, cudaStre
 #define HICMA_CONV_SR(src_, dst_, S_, row_, col_) \
         HICMA_CONV(src_, dst_, S_, params_tlr->enable_stochastic_rounding, \
                    params_tlr->enable_stochastic_rounding ? hicma_parsec_sr_seed(row_, col_) : 0)
+
+#if HAVE_FP8
+/* The GEMM of --mx_format, C = alpha * fl(A) * fl(B)^T + beta * C in FP32, for
+ * tiles (m, k) and (n, k): each operand from the device's cache, which holds
+ * it encoded (a tile is encoded once for every GEMM that reads it), or else
+ * encoded into the buffers of the stream when the cache has no slot for it
+ * (cache off or full, every slot held). cvA and cvB describe the tiles
+ * (mx_format set); the holds are released by the caller after the GEMM. */
+static int hicma_mx_gemm_tiles(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA,
+        parsec_potrf_stream_workspace_t *ws, int sidx, cudaStream_t stream, int counter_id,
+        int m, int n, int k, float alpha, const hicma_operand_conv_t *cvA, const hicma_operand_conv_t *cvB,
+        float beta, float *C, int ldc, hicma_operand_hold_t *A_hold, hicma_operand_hold_t *B_hold)
+{
+    hicma_operand_cache_t *c = (NULL != ws->operand_cache) ? ws->operand_cache[HICMA_OPERAND_CACHE_MX] : NULL;
+    const hicma_operand_conv_t *cv[2] = { cvA, cvB };
+    hicma_operand_hold_t *hold[2] = { A_hold, B_hold };
+    const int row[2] = { m, n };
+    void *enc[2];
+    for( int w = 0; w < 2; w++ ) {
+        int converted = 0;
+        enc[w] = hicma_operand_cache_get(c, sidx, stream, descA, params_tlr->operand_cache_epoch,
+                hicma_tile_idx(params_tlr, row[w], k), cv[w], &converted);
+        if( NULL != enc[w] ) {
+            hold[w]->c = c; hold[w]->buf = enc[w];
+        } else {
+            converted = 1;
+            if( 0 != hicma_mx_gemm_set_operand(ws->mx_gemm, w,
+                        (OMNICAST_FP64 == cv[w]->src_type) ? 8 : (OMNICAST_FP32 == cv[w]->src_type) ? 4 : 2,
+                        cv[w]->nrows, cv[w]->ncols, cv[w]->S, cv[w]->lds, stream) ) return -1;
+        }
+        if( converted ) hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
+    }
+    return hicma_mx_gemm_operands(ws->mx_gemm, cvA->nrows, cvB->nrows, cvA->ncols, alpha, enc[0], enc[1], beta, C, ldc, stream);
+}
+#endif
 #endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
 #if HAVE_FP8
@@ -3815,7 +3850,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier for matrix C
  * @param[in,out] C Pointer to matrix C data on GPU (result matrix)
  * @param[in] ldc Leading dimension of matrix C
- * @param[in] tf32 1: compute in TF32 on the tensor cores (--gemm_sp tf32), 0: in FP32
+ * @param[in] sp --gemm_sp: FP32, TF32 on the tensor cores, or FP32 emulated by 3 x BF16 on them
  * 
  * @return cuBLAS status code indicating success or failure
  */
@@ -3827,14 +3862,14 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                            const float           *B, int ldb,
                            const float           *beta,
                            float           *C, int ldc,
-                           int tf32) {
+                           hicma_gemm_sp_t sp) {
 
     return cublasGemmEx(handle, transa, transb,
             m, n, k,
             alpha, A, CUDA_R_32F, lda,
                    B, CUDA_R_32F, ldb,
             beta,  C, CUDA_R_32F, ldc,
-            tf32 ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F,
+            hicma_gemm_sp_compute_type(sp),
             CUBLAS_GEMM_DEFAULT);
 }
 
@@ -4445,7 +4480,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
                 &alpha, A_use, ldam,
                         B_use, ldan,
                 &beta,  C,     ldam,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
     }
     /* If 16-bit GEMM: FP16 or BF16 operands, C in FP32 or 16 bits (--gemm_hp) */
     else if( DENSE_HP == params_tlr->decisions[n*descA->lmt+m] ) {
@@ -4526,6 +4561,30 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         uint16_t B_send = params_tlr->decisions_send[k*descA->lmt+n];
         const float *A_scale = NULL, *B_scale = NULL;
 
+        if( params_tlr->mx_native ) {
+            /* --mx_format: A and B are encoded (codes and scales of the blocks
+             * along their columns), once per tile in the device's operand
+             * cache, then C -= fl(A) * fl(B)^T accumulates in FP32. Tiles are
+             * never sent in FP8 (decision_make_send). */
+            if( (DENSE_DP != A_send && DENSE_SP != A_send && DENSE_HP != A_send)
+                    || (DENSE_DP != B_send && DENSE_SP != B_send && DENSE_HP != B_send) ) {
+                fprintf(stderr, "Precision of A or B is not correct in the block-scaled GEMM: %d %d %d: %u %u!\n",
+                        m, n, k, (unsigned)A_send, (unsigned)B_send);
+                HICMA_GPU_TIME_RETURN;
+            }
+            hicma_operand_conv_t cvA = *HICMA_CONV((DENSE_DP == A_send) ? OMNICAST_FP64 : (DENSE_SP == A_send) ? OMNICAST_FP32 : OMNICAST_FP16,
+                    OMNICAST_FP8_E4M3, A, 0, 0);
+            hicma_operand_conv_t cvB = *HICMA_CONV((DENSE_DP == B_send) ? OMNICAST_FP64 : (DENSE_SP == B_send) ? OMNICAST_FP32 : OMNICAST_FP16,
+                    OMNICAST_FP8_E4M3, B, 0, 0);
+            cvA.nrows = tempmm;
+            cvA.mx_format = cvB.mx_format = params_tlr->mx_format;
+            if( 0 != hicma_mx_gemm_tiles( params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id,
+                        m, n, k, -1.0f, &cvA, &cvB, 1.0f, (float *)C, ldam, &A_hold, &B_hold ) ) {
+                fprintf(stderr, "Block-scaled GEMM failed: %d %d %d\n", m, n, k);
+                HICMA_GPU_TIME_RETURN;
+            }
+        } else {
+
         /* Operands are FP8 scaled per tile by a power of two (unless
          * --fp8_scaling 0), in the layout cuBLASLt takes (transposed, padded
          * to fp8_ld); matmulDesc_scaled multiplies the product by 1/s_A and
@@ -4580,6 +4639,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu( parsec_tiled_matrix_t* des
         if( use_padded_fp8 ) {
             sub_float_from_float_ld_GPU(tempmm, descA->mb, C_s, fp8_ld, C, ldam, cuda_stream->cuda_stream);
         }
+        } /* !mx_native */
 
         //printf("FP8_GEMM %d %d %d\n", m, n, k);
 
@@ -4874,7 +4934,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                     &alpha, A_use, CUDA_R_32F, ldam,
                     B_use, CUDA_R_32F, ldan,
                     &beta,  C_s,   CUDA_R_32F, ldam,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    /* --gemm_sp bf16x9 also here; tf32 is not applied in this GEMM */
+                    HICMA_GEMM_SP_BF16X9 == params_tlr->gemm_sp ? hicma_gemm_sp_compute_type(params_tlr->gemm_sp) : CUBLAS_COMPUTE_32F,
+                    CUBLAS_GEMM_DEFAULT);
             if( CUBLAS_STATUS_SUCCESS != status ) {
                 fprintf(stderr, "cublasGemmEx failed in runtime-decision GEMM: cublas status %d\n", (int)status);
                 HICMA_GPU_TIME_RETURN;
@@ -4887,7 +4949,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                     &alpha, A_use, CUDA_R_32F, ldam,
                     B_use, CUDA_R_32F, ldan,
                     &beta,  C,     CUDA_R_32F, ldam,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    /* --gemm_sp bf16x9 also here; tf32 is not applied in this GEMM */
+                    HICMA_GEMM_SP_BF16X9 == params_tlr->gemm_sp ? hicma_gemm_sp_compute_type(params_tlr->gemm_sp) : CUBLAS_COMPUTE_32F,
+                    CUBLAS_GEMM_DEFAULT);
             if( CUBLAS_STATUS_SUCCESS != status ) {
                 fprintf(stderr, "cublasGemmEx failed in runtime-decision GEMM: cublas status %d\n", (int)status);
                 HICMA_GPU_TIME_RETURN;
@@ -4981,6 +5045,30 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             HICMA_GPU_TIME_RETURN;
         }
 
+        if( params_tlr->mx_native ) {
+            /* --mx_format: block-scaled GEMM on A and B, encoded once per
+             * tile in the device's operand cache; FP32 accumulation */
+            hicma_operand_conv_t cvA = *HICMA_CONV((DENSE_DP == Aprecision) ? OMNICAST_FP64 : OMNICAST_FP32, OMNICAST_FP8_E4M3, A, 0, 0);
+            hicma_operand_conv_t cvB = *HICMA_CONV((DENSE_DP == Bprecision) ? OMNICAST_FP64 : OMNICAST_FP32, OMNICAST_FP8_E4M3, B, 0, 0);
+            cvA.nrows = tempmm;
+            cvB.nrows = tempnn;
+            cvA.mx_format = cvB.mx_format = params_tlr->mx_format;
+            /* An FP64 C takes the product through C_s; an FP32 C is updated in place */
+            const int C_is_dp = (DENSE_DP == params_tlr->decisions[idx_C]);
+            const float alpha_lp = C_is_dp ? 1.0f : -1.0f, beta_lp = C_is_dp ? 0.0f : 1.0f;
+            float *C_lp = C_is_dp ? (float *)C_s : (float *)C;
+            if( 0 != hicma_mx_gemm_tiles( params_tlr, descA, stream_found, sidx, cuda_stream->cuda_stream, counter_id,
+                        m, n, k, alpha_lp, &cvA, &cvB, beta_lp, C_lp, ldam, &A_hold, &B_hold ) ) {
+                fprintf(stderr, "Block-scaled GEMM failed: %d %d %d\n", m, n, k);
+                HICMA_GPU_TIME_RETURN;
+            }
+            if( C_is_dp ) {
+                sub_float_from_double_GPU(tempmm, tempnn, C_s, C, cuda_stream->cuda_stream);
+            } else {
+                params_tlr->decisions[idx_C] = DENSE_SP;
+            }
+        } else {
+
         /* A and B in FP8 (transposed, padded to fp8_ld), each scaled by a
          * power of two from its largest entry unless --fp8_scaling 0;
          * matmulDesc_scaled multiplies the product by the inverse scales.
@@ -5034,6 +5122,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             }
             params_tlr->decisions[idx_C] = DENSE_SP;
         }
+        } /* !mx_native */
 #endif
 
     //} else if( DENSE_FP4 == new_decision ){
@@ -5239,7 +5328,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av         /*A(m, k)*/, descA->mb,
                 B_use      /*A(n, m)*/, descA->mb,
                 &beta,  buffer_mbr /*A(k, n)*/, Arank,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
         /* C = C - Au * tmp_mbr */
         alpha = -1.0f;
@@ -5250,7 +5339,7 @@ void hicma_parsec_core_gemm_denseC_lrA_denseB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Au         /*A(m, k)*/, descA->mb,
                         buffer_mbr /*A(k, n)*/, Arank,
                 &beta,  C          /*A(m, n)*/, descA->mb,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
     } else {
         /* Convert datatype, A */
@@ -5514,7 +5603,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                 &alpha, Av        /*A(k, m)*/, descA->mb,
                         Bv        /*A(k, n)*/, descA->mb,
                 &beta, buffer_rr  /*A(m, n)*/, Arank,
-                params_tlr->gemm_sp_tf32) );
+                params_tlr->gemm_sp) );
 
         if( Arank > Brank ) {
             /* tmp_mbr = Au * tmp_rr */
@@ -5525,7 +5614,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_rr  /*A(k, n)*/, Arank,
                     &beta,  buffer_mbr /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
             /* C = C - tmp_mbr * trans(Bu) */
             alpha = -1.0f;
@@ -5535,7 +5624,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_mbr /*A(m, k)*/, descA->mb,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
         } else {
             /* tmp_mbr = tmp_rr * trans(Bu) */
@@ -5546,7 +5635,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, buffer_rr  /*A(m, k)*/, Arank,
                             Bu         /*A(n, k)*/, descA->mb,
                     &beta,  buffer_mbr /*A(m, n)*/, Arank,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
 
             /* C = C - Au * tmp_mbr */
             alpha = -1.0;
@@ -5556,7 +5645,7 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_gpu( parsec_tiled_matrix_t* descA,
                     &alpha, Au         /*A(m, k)*/, descA->mb,
                             buffer_mbr /*A(k, n)*/, Arank,
                     &beta,  C          /*A(m, n)*/, descA->mb,
-                    params_tlr->gemm_sp_tf32) );
+                    params_tlr->gemm_sp) );
         }
 
     }

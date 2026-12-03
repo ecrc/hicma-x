@@ -125,6 +125,7 @@ static inline void hicma_parsec_memory_pool_fini(parsec_memory_pool_t *pool)
 #include "hcore.h"     /**< Core HCORE functionality */
 #include "hcore_d.h"   /**< Double precision HCORE operations */
 #include "hcore_s.h"   /**< Single precision HCORE operations */
+#include "hicma_parsec_mx.h"  /**< Block-scaled formats: MXFP8, NVFP4 */
 
 /* ============================================================================
  * Conditional includes
@@ -303,8 +304,9 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
  * GPU GEMM types (--gemm_hp, --gemm_sp; --tensor_gemm of 0.1.0)
  *
  * The GEMMs that update an FP64 tile run in FP64. Those of an FP32 tile run in
- * FP32, or in TF32 on NVIDIA tensor cores with --gemm_sp tf32
- * (params->gemm_sp_tf32). Those of a 16-bit ("HP") tile read A and B in FP16
+ * FP32, in TF32 on NVIDIA tensor cores with --gemm_sp tf32, or in FP32
+ * emulated on the tensor cores with --gemm_sp bf16x9 (params->gemm_sp).
+ * Those of a 16-bit ("HP") tile read A and B in FP16
  * or BF16 and keep C in FP32 or in that 16-bit type: params->gemm_hp, set
  * with --gemm_hp. hicma_parsec_params_check refuses the types a Cholesky
  * kind does not implement.
@@ -329,6 +331,15 @@ static inline int hicma_gemm_hp_c16(hicma_gemm_hp_t t)
 {
     return HICMA_GEMM_HP_FP16 != t && HICMA_GEMM_HP_BF16 != t;
 }
+
+/** GPU GEMMs of the FP32 tiles (--gemm_sp) */
+typedef enum hicma_gemm_sp_e {
+    HICMA_GEMM_SP_FP32 = 0,       /**< fp32: FP32 operands and arithmetic (default) */
+    HICMA_GEMM_SP_TF32,           /**< tf32: operands rounded to TF32 on NVIDIA tensor cores */
+    HICMA_GEMM_SP_BF16X9,         /**< bf16x9: FP32 emulated on NVIDIA tensor cores, each operand split in three
+                                       BF16 values and the nine products added up (cuBLAS 13); an FP32 result */
+    HICMA_GEMM_SP_COUNT
+} hicma_gemm_sp_t;
 
 /** The --gemm_hp name of t ("fp16", "bf16_c16", ...) */
 const char *hicma_gemm_hp_name(hicma_gemm_hp_t t);
@@ -698,7 +709,7 @@ typedef struct hicma_parsec_params_s {
     int rbf_kernel;           /**< RBF kernel type */
     int order;                /**< Matrix reordering method */
     hicma_gemm_hp_t gemm_hp;  /**< GPU GEMMs of the 16-bit tiles (--gemm_hp) */
-    int gemm_sp_tf32;         /**< 1: GPU GEMMs of the FP32 tiles in TF32 (--gemm_sp tf32) */
+    hicma_gemm_sp_t gemm_sp;  /**< GPU GEMMs of the FP32 tiles (--gemm_sp): fp32, tf32 or bf16x9 */
     char *gemm_hp_arg;        /**< --gemm_hp as given; NULL: not given */
     char *gemm_sp_arg;        /**< --gemm_sp as given; NULL: not given */
     int tensor_gemm;          /**< --tensor_gemm (0.1.0's bitmask) as given; -1: not given */
@@ -750,6 +761,11 @@ typedef struct hicma_parsec_params_s {
     int fp8;                  /**< --fp8: 1 (default) use FP8 GEMMs where the GPUs support them; 0: never */
     int fp8_enabled;          /**< HAVE_FP8, --fp8, kind 8, 9 or 10, and every GPU supports FP8 GEMM (CC >= 8.9) */
     int fp8_scaling;          /**< FP8 GEMMs: scale each operand tile by a power of two from its amax */
+    char *mx_format_name;     /**< --mx_format: none (default), mxfp8 or nvfp4 */
+    int mx_format;            /**< hicma_mx_format_t of --mx_format: the format of the GEMMs of the FP8 tier */
+    double lp_eps;            /**< Unit roundoff the decisions use for the FP8 tier: EPS_FP8, or that of --mx_format */
+    int mx_native;            /**< fp8_enabled and --mx_format: the FP8 tier runs block-scaled GEMMs */
+    int fp8_send;             /**< Tiles of the FP8 tier are sent as FP8 E4M3 scaled per tile: fp8_enabled without --mx_format, whose operands are encoded in the GEMM */
     int operand_cache;        /**< GEMM operand tiles kept converted, per GPU and on the host (kind 10 runtime CPU GEMMs); -1 auto (default), 0 off, > 0 tiles per cache */
     int operand_cache_epoch;  /**< Bumped per factorization: cached operands of an earlier one are stale */
     struct hicma_host_operand_cache_s *host_operand_cache; /**< FP32 copies of the panel tiles for the kind 10 runtime CPU GEMMs (hicma_host_operand_cache_begin); NULL when off */
@@ -1106,6 +1122,7 @@ typedef struct parsec_potrf_stream_workspace_s {
     cublasLtMatmulDesc_t matmulDesc_scaled; /**< matmulDesc with A/B scale pointers (hicma_fp8_set_scales before each GEMM) */
     cublasLtMatmulHeuristicResult_t heuristic_scaled; /**< Heuristic result for matmulDesc_scaled */
     float *fp8_scale;                       /**< Device, 8 floats: A {amax, s, 1/s, -}, B {amax, s, 1/s, -} */
+    hicma_mx_gemm_t *mx_gemm;               /**< Block-scaled GEMMs (mx_native): operand buffers and kernel handles */
 #endif
 
 } parsec_potrf_stream_workspace_t;
@@ -1118,6 +1135,7 @@ enum {
     HICMA_OPERAND_CACHE_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
     HICMA_OPERAND_CACHE_16BIT,    /**< FP16 and BF16 tiles */
     HICMA_OPERAND_CACHE_32BIT,    /**< FP32 tiles */
+    HICMA_OPERAND_CACHE_MX,       /**< --mx_format operands: codes, block scales and (NVFP4) the scale of the tile */
     HICMA_OPERAND_CACHE_COUNT     /**< Number of operand caches per GPU */
 };
 
