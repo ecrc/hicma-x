@@ -116,6 +116,79 @@ static void hicma_gpu_read_norm_meta(parsec_potrf_stream_workspace_t *ws,
     if( NULL != B_norm ) *B_meta = host[1];
 }
 
+/* The {norm, precision} record a GEMM reads comes from TRSM, which pushes it
+ * out to the host (its C_norm flow has pushout set), or from another rank, in
+ * which case it arrives on the host. When the host copy holds the version the
+ * task reads, take the record from there: no device-to-host copy and no stream
+ * synchronization on the GPU manager thread. Reading it from the device costs
+ * a round trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s
+ * of manager-thread time, for N = 40960 on an H100), during which the GPU runs
+ * out of work. Returns 0 when the host copy cannot be used. */
+static int hicma_norm_meta_from_host(const parsec_data_copy_t *used, hicma_tile_meta_t *meta)
+{
+    if( NULL == used || NULL == used->original ) return 0;
+    const parsec_data_copy_t *host = PARSEC_DATA_GET_COPY(used->original, 0);
+    if( NULL == host || NULL == host->device_private || host->version != used->version ) return 0;
+    memcpy(meta, host->device_private, sizeof(*meta));
+    return 1;
+}
+
+/* HICMA_NORM_META: "host" (default) reads the host copy when it is current,
+ * "device" always reads the device copy (the previous behaviour), "verify"
+ * reads both and counts the records that differ. Any value prints counts at exit. */
+static int hicma_norm_meta_mode_v = -1;
+static uint64_t hicma_norm_meta_host_reads, hicma_norm_meta_device_reads, hicma_norm_meta_mismatches;
+static int hicma_norm_meta_mode(void)
+{
+    if( hicma_norm_meta_mode_v < 0 ) {
+        const char *e = getenv("HICMA_NORM_META");
+        hicma_norm_meta_mode_v = (NULL != e && 0 == strcmp(e, "device")) ? 1
+                               : (NULL != e && 0 == strcmp(e, "verify")) ? 2 : 0;
+    }
+    return hicma_norm_meta_mode_v;
+}
+__attribute__((destructor)) static void hicma_norm_meta_report(void)
+{
+    if( NULL != getenv("HICMA_NORM_META") ) {
+        fprintf(stderr, "NORM_META: mode= %d host_reads= %lu device_reads= %lu mismatches= %lu\n",
+                hicma_norm_meta_mode_v, (unsigned long)hicma_norm_meta_host_reads,
+                (unsigned long)hicma_norm_meta_device_reads, (unsigned long)hicma_norm_meta_mismatches);
+    }
+}
+
+/* A_copy/B_copy: the data copies the task reads for A_norm/B_norm. */
+static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
+                                 const void *A_norm, const parsec_data_copy_t *A_copy, hicma_tile_meta_t *A_meta,
+                                 const void *B_norm, const parsec_data_copy_t *B_copy, hicma_tile_meta_t *B_meta)
+{
+    const int mode = hicma_norm_meta_mode();
+    hicma_tile_meta_t hA, hB;
+    const int okA = (NULL == A_norm) || (1 != mode && hicma_norm_meta_from_host(A_copy, &hA));
+    const int okB = (NULL == B_norm) || (1 != mode && hicma_norm_meta_from_host(B_copy, &hB));
+    if( okA && okB && 0 == mode ) {
+        if( NULL != A_norm ) *A_meta = hA;
+        if( NULL != B_norm ) *B_meta = hB;
+        __atomic_fetch_add(&hicma_norm_meta_host_reads, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    hicma_gpu_read_norm_meta(ws, A_norm, A_meta, B_norm, B_meta);
+    __atomic_fetch_add(&hicma_norm_meta_device_reads, 1, __ATOMIC_RELAXED);
+    if( 2 == mode ) {
+        if( (NULL != A_norm && okA && 0 != memcmp(&hA, A_meta, sizeof(hA))) ||
+            (NULL != B_norm && okB && 0 != memcmp(&hB, B_meta, sizeof(hB))) ||
+            !okA || !okB ) {
+            __atomic_fetch_add(&hicma_norm_meta_mismatches, 1, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&hicma_norm_meta_host_reads, 1, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+/* The copy a GPU task reads for a flow: the staged device copy (data_out),
+ * else the copy it received. */
+#define HICMA_FLOW_COPY(task, flow) \
+    ((NULL != (task)->data._f_##flow.data_out) ? (task)->data._f_##flow.data_out : (task)->data._f_##flow.data_in)
+
 /* FP16 operands of the run-time-decision GEMM. The decision picks FP16 when
  * ||A||*||B|| is small, so most entries of A and B can be FP16 subnormals
  * (|x| < 6.1e-5). NVIDIA tensor cores keep those, but the FP16 matrix
@@ -4727,7 +4800,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
     /* Fetch runtime {norm, precision} metadata from TRSM outputs. */
     if( NULL != A_norm || NULL != B_norm ) {
         hicma_tile_meta_t A_meta, B_meta;
-        hicma_gpu_read_norm_meta(stream_found, A_norm, &A_meta, B_norm, &B_meta);
+        hicma_norm_meta_read(stream_found, A_norm, HICMA_FLOW_COPY(this_task, A_norm), &A_meta,
+                             B_norm, HICMA_FLOW_COPY(this_task, B_norm), &B_meta);
         if( NULL != A_norm ) {
             Anorm = A_meta.norm;
             Aprecision = hicma_tile_meta_precision(&A_meta);
