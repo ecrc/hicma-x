@@ -310,7 +310,9 @@ int hicma_mx_operand_encode( int format, int src_elem_size, int nrows, int ncols
  *
  * A_enc (m x k) and B_enc (n x k) come from hicma_mx_operand_encode with the
  * format of the plan; the result has the bits of hicma_mx_gemm on the tiles
- * they were encoded from.
+ * they were encoded from. NULL for A_enc or B_enc takes that operand from the
+ * state instead, where hicma_mx_gemm_set_operand encoded it (same sizes): a
+ * GEMM with one operand kept by the caller and the other encoded for it.
  */
 int hicma_mx_gemm_operands( hicma_mx_gemm_t *plan, int m, int n, int k, float alpha,
         const void *A_enc, const void *B_enc, float beta, float *C, int ldc, cudaStream_t stream );

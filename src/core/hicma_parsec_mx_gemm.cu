@@ -357,23 +357,41 @@ int hicma_mx_gemm_operands( hicma_mx_gemm_t *plan, int m, int n, int k, float al
 #else
     const int nv = (HICMA_MX_NVFP4 == plan->format);
     const int ldk = hicma_mx_native_ld(k);
-    const uint8_t *ca = (const uint8_t *)A_enc, *cb = (const uint8_t *)B_enc;
-    const uint8_t *sa = ca + mx_operand_code_bytes(plan->format, m, ldk), *sb = cb + mx_operand_code_bytes(plan->format, n, ldk);
-    plan->own[0] = plan->own[1] = nv ? 0 : 1;
-    plan->rows[0] = m; plan->rows[1] = n; plan->cols[0] = plan->cols[1] = k;
+    const void *enc[2] = { A_enc, B_enc };
+    const int rows[2] = { m, n };
+    const uint8_t *codes[2], *scales[2];
+    const float *tile[2];
+    for( int w = 0; w < 2; w++ ) {
+        if( NULL != enc[w] ) {
+            codes[w] = (const uint8_t *)enc[w];
+            scales[w] = codes[w] + mx_operand_code_bytes(plan->format, rows[w], ldk);
+            tile[w] = (const float *)(scales[w] + mx_operand_scale_bytes(plan->format, rows[w], ldk));
+            plan->own[w] = nv ? 0 : 1;
+            plan->rows[w] = rows[w];
+            plan->cols[w] = k;
+        } else {
+            /* The operand hicma_mx_gemm_set_operand left in the state */
+            if( plan->rows[w] != rows[w] || plan->cols[w] != k ) {
+                fprintf(stderr, "MX GEMM on encoded operands: operand %d of the state is %d x %d, not %d x %d\n",
+                        w, plan->rows[w], plan->cols[w], rows[w], k);
+                return -1;
+            }
+            codes[w] = plan->codes[w];
+            scales[w] = plan->scales[w];
+            tile[w] = plan->tile + 2 * w;
+        }
+    }
     mx_lt_plan *p = mx_lt_plan_get(plan, m, n, ldk, ldc);
     if( NULL == p ) return -1;
-    const void *psa = sa, *psb = sb;
+    const void *psa = scales[0], *psb = scales[1];
     if( CUBLAS_STATUS_SUCCESS != cublasLtMatmulDescSetAttribute(p->op, CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &psa, sizeof(psa))
             || CUBLAS_STATUS_SUCCESS != cublasLtMatmulDescSetAttribute(p->op, CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &psb, sizeof(psb)) ) return -1;
     const void *palpha = &alpha, *pbeta = &beta;
     if( nv ) {
-        const float *xa = (const float *)(sa + mx_operand_scale_bytes(plan->format, m, ldk));
-        const float *xb = (const float *)(sb + mx_operand_scale_bytes(plan->format, n, ldk));
-        mx_nvfp4_alpha_operands_kernel<<<1, 1, 0, stream>>>(plan->tile, xa, xb, alpha, beta);
+        mx_nvfp4_alpha_operands_kernel<<<1, 1, 0, stream>>>(plan->tile, tile[0], tile[1], alpha, beta);
         palpha = plan->tile + 4; pbeta = plan->tile + 5;
     }
-    cublasStatus_t status = cublasLtMatmul(plan->lt, p->op, palpha, ca, p->A, cb, p->B, pbeta, C, p->C, C, p->C,
+    cublasStatus_t status = cublasLtMatmul(plan->lt, p->op, palpha, codes[0], p->A, codes[1], p->B, pbeta, C, p->C, C, p->C,
             &p->heur.algo, plan->lt_ws, plan->lt_wsz, stream);
     /* the descriptor goes back to the scales of the state, for the GEMMs that encode in the buffers of the stream */
     psa = plan->scales[0]; psb = plan->scales[1];

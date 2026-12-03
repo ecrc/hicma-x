@@ -365,9 +365,10 @@ static void hicma_operand_release(hicma_operand_hold_t *hold, int sidx, cudaStre
 
 #if HAVE_FP8
 /* The GEMM of --mx_format, C = alpha * fl(A) * fl(B)^T + beta * C in FP32, for
- * tiles (m, k) and (n, k): on the two operands the device's cache holds
- * encoded (a tile is encoded once for every GEMM that reads it), or else
- * encoded into the buffers of the stream. cvA and cvB describe the tiles
+ * tiles (m, k) and (n, k): each operand from the device's cache, which holds
+ * it encoded (a tile is encoded once for every GEMM that reads it), or else
+ * encoded into the buffers of the stream when the cache has no slot for it
+ * (cache off or full, every slot held). cvA and cvB describe the tiles
  * (mx_format set); the holds are released by the caller after the GEMM. */
 static int hicma_mx_gemm_tiles(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA,
         parsec_potrf_stream_workspace_t *ws, int sidx, cudaStream_t stream, int counter_id,
@@ -375,27 +376,25 @@ static int hicma_mx_gemm_tiles(hicma_parsec_params_t *params_tlr, parsec_tiled_m
         float beta, float *C, int ldc, hicma_operand_hold_t *A_hold, hicma_operand_hold_t *B_hold)
 {
     hicma_operand_cache_t *c = (NULL != ws->operand_cache) ? ws->operand_cache[HICMA_OPERAND_CACHE_MX] : NULL;
-    int convA = 0, convB = 0;
-    void *A_enc = hicma_operand_cache_get(c, sidx, stream, descA, params_tlr->operand_cache_epoch,
-            hicma_tile_idx(params_tlr, m, k), cvA, &convA);
-    void *B_enc = NULL;
-    if( NULL != A_enc ) {
-        A_hold->c = c; A_hold->buf = A_enc;
-        B_enc = hicma_operand_cache_get(c, sidx, stream, descA, params_tlr->operand_cache_epoch,
-                hicma_tile_idx(params_tlr, n, k), cvB, &convB);
-        if( NULL != B_enc ) { B_hold->c = c; B_hold->buf = B_enc; }
+    const hicma_operand_conv_t *cv[2] = { cvA, cvB };
+    hicma_operand_hold_t *hold[2] = { A_hold, B_hold };
+    const int row[2] = { m, n };
+    void *enc[2];
+    for( int w = 0; w < 2; w++ ) {
+        int converted = 0;
+        enc[w] = hicma_operand_cache_get(c, sidx, stream, descA, params_tlr->operand_cache_epoch,
+                hicma_tile_idx(params_tlr, row[w], k), cv[w], &converted);
+        if( NULL != enc[w] ) {
+            hold[w]->c = c; hold[w]->buf = enc[w];
+        } else {
+            converted = 1;
+            if( 0 != hicma_mx_gemm_set_operand(ws->mx_gemm, w,
+                        (OMNICAST_FP64 == cv[w]->src_type) ? 8 : (OMNICAST_FP32 == cv[w]->src_type) ? 4 : 2,
+                        cv[w]->nrows, cv[w]->ncols, cv[w]->S, cv[w]->lds, stream) ) return -1;
+        }
+        if( converted ) hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
     }
-    if( NULL != A_enc && NULL != B_enc ) {
-        if( convA ) hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-        if( convB ) hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-        return hicma_mx_gemm_operands(ws->mx_gemm, cvA->nrows, cvB->nrows, cvA->ncols, alpha, A_enc, B_enc, beta, C, ldc, stream);
-    }
-    hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-    hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
-    return hicma_mx_gemm(ws->mx_gemm, cvA->nrows, cvB->nrows, cvA->ncols, alpha,
-            cvA->S, (OMNICAST_FP64 == cvA->src_type) ? 8 : (OMNICAST_FP32 == cvA->src_type) ? 4 : 2, cvA->lds,
-            cvB->S, (OMNICAST_FP64 == cvB->src_type) ? 8 : (OMNICAST_FP32 == cvB->src_type) ? 4 : 2, cvB->lds,
-            beta, C, ldc, stream);
+    return hicma_mx_gemm_operands(ws->mx_gemm, cvA->nrows, cvB->nrows, cvA->ncols, alpha, enc[0], enc[1], beta, C, ldc, stream);
 }
 #endif
 #endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
