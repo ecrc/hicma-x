@@ -241,39 +241,29 @@ the shift is applied once and the reference matrix of `--check` carries it too.
 
 ## GPU GEMM types (`--gemm_hp`, `--gemm_sp`)
 
-The GEMMs that update an FP64 tile run in FP64. `--gemm_sp` chooses those of
-FP32 tiles: `fp32` (default), `tf32` (TF32 tensor cores on NVIDIA GPUs) or
-`bf16x9` (FP32 emulated on NVIDIA tensor cores; see below); AMD GPUs have
-neither and stay in FP32. `--gemm_hp` chooses those of the 16-bit
-tiles: the type of A and B, whether C stays in FP32 or in that 16-bit type
-during the updates, and the accumulation. 0.1.0's `--tensor_gemm` bitmask is
-still accepted (0x8, 0x10, 0x20, 0x40 or 0x80 below, plus 0x4 for `tf32`;
-0x1 and 0x2 change nothing); `--gemm_hp` and `--gemm_sp` override its parts.
-A bitmask with no 16-bit type or several (`--tensor_gemm 0x3`, `0x18`), an
-unknown name, and types a path does not implement are refused before the
-factorization (most at start-up).
+In a GPU run, a GEMM that updates an FP64 tile runs in FP64. For tiles stored
+in FP32 or in a 16-bit type (set by the precision bands or the adaptive
+decisions), two options choose the GEMM:
 
-| `--gemm_hp` | `--tensor_gemm` | A, B | C | Accumulation | Implemented in |
+- `--gemm_hp NAME` for the 16-bit tiles;
+- `--gemm_sp NAME` for the FP32 tiles.
+
+Give the value after a space, as in `--gemm_hp bf16`. Both options can be
+used in one run.
+
+**Defaults:** `--gemm_hp fp16` (FP16 A and B, FP32 C and accumulation) and
+`--gemm_sp fp32`, on CUDA and on HIP alike. A HIP run with FP16 tiles prints
+a start-up note that suggests `bf16`, except on gfx906.
+
+### `--gemm_hp`
+
+| `--gemm_hp` | `--tensor_gemm` | A, B | C during the updates | Accumulation | Implemented in |
 |---|---|---|---|---|---|
 | `fp16` (default) | 0x8 | FP16 | FP32 | FP32 | everywhere |
 | `fp16_c16_acc16` | 0x10 | FP16 | FP16 | FP16 | every Cholesky kind, not with `--adaptive_decision_runtime`, and on GPUs not when a low-rank tile has rank 0; the TRMM (same as `fp16` there) |
 | `bf16` | 0x20 | BF16 | FP32 | FP32 | dense layout (`--band_dense` ≥ NT), kinds other than 3, not with `--datatype_convert 2` or `--adaptive_decision_runtime`; recommended on AMD GPUs; adaptive decisions then use BF16's epsilon |
 | `bf16_c16` | 0x40 | BF16 | BF16 | FP32 | as `bf16` |
 | `fp16_c16` | 0x80 | FP16 | FP16 | FP32 | the TRMM only; the Cholesky refuses it |
-
-`--gemm_sp bf16x9` keeps the operands and the result in FP32 and emulates the
-product on the tensor cores: cuBLAS splits each operand in three BF16 values
-and adds up the nine products (`CUBLAS_COMPUTE_32F_EMULATED_16BFX9`, per GEMM
-call; cuBLAS 13 or newer). It applies where `tf32` does and also with
-`--adaptive_decision_runtime`; it is refused at start-up on HIP and in a CUDA
-build without cuBLAS 13. Only the GEMMs are emulated, not the FP32 TRSM
-and SYRK. Measured on one GB200 at tile size 2048: 108 against 294
-microseconds for `cublasSgemm`, and an error against the exact product of
-1.6e-7 against 6.0e-7 (`cublasSgemm` adds the 2048 products of an entry in
-one pass). The table of the next section has the factorization with and
-without it: from 1e-4 on, up to 1.8 times the throughput and a lower residual.
-TF32 is faster still but rounds the operands: a residual of 8.4e-6 at 1e-4
-and at 1e-6 on the same matrix.
 
 The TRMM keeps C in FP32 with `--accumulation_fp32` and in FP16 otherwise,
 and accumulates in FP16 except with `fp16_c16`.
@@ -285,6 +275,21 @@ and accumulates in FP16 except with `fp16_c16`.
   4, 5, 8, 9 and 10, and has no effect in kind 3, with
   `--adaptive_decision_runtime`, or in the TRMM. On AMD GPUs it warns and runs
   in FP32.
+- `bf16x9` emulates FP32 on the tensor cores of NVIDIA GPUs: the operands and
+  the result stay in FP32, cuBLAS splits each operand in three BF16 values
+  and adds up the nine products (`CUBLAS_COMPUTE_32F_EMULATED_16BFX9`, per
+  GEMM call). It applies where `tf32` does and also with
+  `--adaptive_decision_runtime`. It needs a CUDA build with cuBLAS 13 or
+  newer and is refused at start-up otherwise, on HIP too. Only the GEMMs are
+  emulated, not the FP32 TRSM and SYRK.
+
+Measured on one GB200 at tile size 2048, `bf16x9` takes 108 microseconds
+against 294 for `cublasSgemm`, with an error against the exact product of
+1.6e-7 against 6.0e-7 (`cublasSgemm` adds the 2048 products of an entry in
+one pass). The table of the `--mx_format` section below has the
+factorization with and without it: from 1e-4 on, up to 1.8 times the
+throughput and a lower residual. `tf32` is faster still but rounds the
+operands: a residual of 8.4e-6 at 1e-4 and at 1e-6 on the same matrix.
 
 ### Choosing a type
 
