@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
+
+- `--mx_format mxfp8|nvfp4` (kinds 8, 9 and 10; CUDA, compute capability
+  10.0): the GEMMs of the tier below FP16 run in a block-scaled format
+  through cuBLASLt instead of FP8 E4M3 scaled per tile. `mxfp8` is FP8 E4M3
+  in blocks of 32 with a power-of-two scale per block, `nvfp4` FP4 E2M1 in
+  blocks of 16 with an FP8 scale per block and a scale per tile. The codes
+  and scales of an operand are a slot type of the GPU operand cache; a tile
+  the cache has no slot for is encoded for its GEMM alone, next to a cached
+  one. Refused at start-up without the FP8 tier, on other GPUs, on HIP, for
+  tile rows that are no multiple of 4, and when cuBLASLt has no block-scaled
+  GEMM for the tiles (one GEMM per tile shape runs on every stream before
+  the factorization).
+- `--gemm_sp bf16x9` (CUDA, cuBLAS 13): the GEMMs of the FP32 tiles emulated
+  on the tensor cores, three BF16 values per operand, FP32 operands and
+  result (`CUBLAS_COMPUTE_32F_EMULATED_16BFX9`, per GEMM call). Refused at
+  start-up on HIP and in a CUDA build without cuBLAS 13. The FP32 TRSM and
+  SYRK are not emulated.
+- The `R-LO` line has two more columns before `GITHASH`: the `--gemm_sp`
+  name and the `--mx_format` name.
+- New CTest cases `gpu_mx_quant` and `gpu_mx_native` (the encoders on any
+  CUDA GPU; the block-scaled GEMMs, also on operands kept encoded as in the
+  operand cache, on compute capability 10.0). `scripts/install_gb200.sh`
+  builds on a GB200 node; measurements in `TESTS.md` and
+  `docs/gb200-configurations.md`.
+
+### Upgrading from 0.2.0
+
+- `hicma_parsec_params_t` changed, so applications must be recompiled
+  against the new headers. The flag `gemm_sp_tf32` is replaced by the enum
+  `gemm_sp` (`hicma_gemm_sp_t`: `HICMA_GEMM_SP_FP32`, `HICMA_GEMM_SP_TF32`,
+  `HICMA_GEMM_SP_BF16X9`): `params->gemm_sp_tf32` becomes
+  `params->gemm_sp == HICMA_GEMM_SP_TF32`, and setting it,
+  `params->gemm_sp = HICMA_GEMM_SP_TF32`. New fields in the middle of the
+  struct: `mx_format_name`, `mx_format`, `lp_eps`, `mx_native`, `fp8_send`.
+- The installed headers include the new `hicma_parsec_mx.h`.
+- `--mx_format` with a kind other than 8, 9 and 10, or with `--fp8 0`, is an
+  error.
+
 ## 0.2.0 (2026-11-26)
 
 Release engineering of the 0.1.0 code base plus the features merged on `main`

@@ -293,8 +293,13 @@ band instead: 0.90 s, 0.56 s with TF32 (FP64 throughout: 1.05 s).
 In kinds 8, 9 and 10 the tiles below FP16 run their GEMMs in FP8 E4M3 scaled
 per tile. `--mx_format mxfp8` or `nvfp4` runs them in a block-scaled format
 through cuBLASLt instead, on NVIDIA GPUs of compute capability 10.0
-(Blackwell) and in a build with CUDA 12.9 or newer. It is CUDA only: on other
-NVIDIA GPUs and on HIP (AMD GPUs) the option is refused at start-up.
+(Blackwell) and in a build with CUDA 12.9 or newer (tested with cuBLAS 13.1
+and 13.2, those of CUDA 13.0.2 and 13.1). It is CUDA only. The option is refused at start-up on other NVIDIA
+GPUs, on HIP (AMD GPUs), in a run without the FP8 tier (another kind, or
+`--fp8 0`), and when cuBLASLt has no block-scaled GEMM for the tiles of the
+run: each stream runs one such GEMM per tile shape before the factorization,
+which also keeps the choice of the cuBLASLt algorithm and the loading of the
+encode kernels out of the timed part.
 
 - `mxfp8`: FP8 E4M3 in blocks of 32 entries with a power-of-two scale per
   block, the smallest for which no entry of the block saturates (OCP MX).
@@ -307,12 +312,16 @@ the same bits as an encoding in every GEMM. Tiles are not sent in these
 formats (a tile only GEMMs of this tier read is sent in FP32), the decisions
 use the unit roundoff of the format, and the tile rows must be a multiple of
 4 (`--NB`, and N % NB). The run prints `mx_format= ... mx_native= ...` at
-start-up and `DENSE_FP8 GEMMs: format= ...` after the factorization.
+start-up and `DENSE_FP8 GEMMs: format= ...` after the factorization; the
+`R-LO` line has the `--gemm_sp` name and the `--mx_format` name in its last
+two columns before `GITHASH`.
 
 `tests/testing_mx_quant` (any CUDA GPU) checks the rounding to both formats
 against the same arithmetic on the host, and `tests/testing_mx_native` the
 encoders (any CUDA GPU) and the block-scaled GEMMs against FP32 GEMMs on
-operands rounded by value (compute capability 10.0).
+operands rounded by value (compute capability 10.0), then the same GEMMs on
+operands kept encoded as in the operand cache, which must give the same
+bits. CTest runs them as `gpu_mx_quant` and `gpu_mx_native`.
 
 Measured on one GB200 (2D Matern with sigma 1, beta 0.1, nu 0.5, tile 2048;
 Tflop/s at N=143360, ||LL^T-A||/||A|| at N=40960; precisions decided before

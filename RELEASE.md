@@ -1,5 +1,18 @@
 # HiCMA-X release notes
 
+## Unreleased (after 0.2.0)
+
+- On NVIDIA Blackwell GPUs (compute capability 10.0, CUDA):
+  `--mx_format mxfp8|nvfp4` runs the GEMMs of the tier below FP16 of kinds
+  8, 9 and 10 in a block-scaled format, and `--gemm_sp bf16x9` emulates the
+  GEMMs of the FP32 tiles on the tensor cores with an FP32 result (cuBLAS
+  13). Both are off by default and refused at start-up where they cannot
+  run. `TESTS.md` has the measurements, `docs/gb200-configurations.md` the
+  configurations for applications.
+- Upgrading from 0.2.0: `hicma_parsec_params_t` changed (the flag
+  `gemm_sp_tf32` is now the enum `gemm_sp`, and there are new fields), so
+  applications must be recompiled; see `CHANGELOG.md`.
+
 ## 0.2.0
 
 HiCMA-X (formerly HiCMA-PaRSEC) is a library of tile low-rank and

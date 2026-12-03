@@ -177,13 +177,14 @@ The FP64 emulation of cuBLAS (Ozaki scheme) is not used: at a tile size of 2048 
 
 ## 8. Checks of a configuration
 
-At start-up the code refuses what cannot run, with a message: `--mx_format` without compute capability 10.0, CUDA 12.9 or tile rows that are a multiple of 4; `--gemm_sp bf16x9` without cuBLAS 13; ONLINE with `N % NB != 0`.
+At start-up the code refuses what cannot run, with a message: `--mx_format` without compute capability 10.0, CUDA 12.9, the FP8 tier (kinds 8, 9, 10 without `--fp8 0`), tile rows that are a multiple of 4, or the block-scaled GEMMs in cuBLASLt; `--gemm_sp bf16x9` without cuBLAS 13; ONLINE with `N % NB != 0`.
 
 To confirm what a run did, read in its output:
 
 - the line `... gemm_hp=... gemm_sp=...`;
 - the line `fp8= ... fp8_enabled= ... fp8_scaling= ... operand_cache= ...`;
 - the line `mx_format= ... mx_native= ...`;
+- in the `R-LO` line, the two columns before `GITHASH`: the `--gemm_sp` name and the `--mx_format` name;
 - after the factorization, `Number_of_GEMMs` per precision and `DENSE_FP8 GEMMs: format= ...`;
 - with `--check`, the line `Check passed` or `Check FAILED` with `||LL^T-A||_F/||A||_F`.
 
