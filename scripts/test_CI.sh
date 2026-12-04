@@ -58,6 +58,8 @@ fi
 # kinds 1-4 have CUDA bodies only: a HIP build refuses them with --gpus > 0
 HIP_BUILD=0
 grep -q '^HICMA_PARSEC_HAVE_HIP:BOOL=ON' CMakeCache.txt 2> /dev/null && HIP_BUILD=1
+MPI_GPU_AWARE_BUILD=0
+grep -q '^PARSEC_MPI_IS_GPU_AWARE:BOOL=ON' CMakeCache.txt 2> /dev/null && MPI_GPU_AWARE_BUILD=1
 MESH=${HICMA_MESH_FILE:-$(dirname "$0")/../stars-h/SARS-CoV-2-meshes/singleviursdata/SortVirus10370.txt}
 failed=0
 passed=0
@@ -91,7 +93,9 @@ run_norm_verify() {
     log=$(HICMA_NORM_META=verify PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_device_hip_memory_use=40 "$@" 2>&1)
     rc=$?
     printf '%s\n' "$log"
-    if [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
+    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using 0"; then
+        print_warning "$name (the MPI library does not read GPU memory)"; skipped=$((skipped+1))
+    elif [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
         print_success "$name"; passed=$((passed+1))
     else
         print_error "$name (exit code $rc, or norm records that differ)"; failed=$((failed+1))
@@ -168,6 +172,12 @@ if [ "$GPUS" -gt 0 ]; then
     # kind 10, GEMM operands from another GPU of the rank and from another rank
     run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7
     run_norm_verify gpu_runtime_np2  2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    # the same with receives in GPU memory and the norm records in GPU memory
+    # only (the stage-in sizing of a remote operand crashed on them)
+    if [ "$MPI_GPU_AWARE_BUILD" -eq 1 ]; then
+    PARSEC_MCA_mpi_gpu_aware=3 PARSEC_MCA_runtime_comm_short_limit=0 \
+    run_norm_verify gpu_runtime_np2_gpurecv 2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    fi
     if [ "$HIP_BUILD" -eq 0 ]; then
     run gpu_tlr_mp              1 $P $COMMON --gpus $GPUS --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7
     run gpu_tlr_dp_band2        1 $P $COMMON --gpus $GPUS --kind_of_cholesky 2 --band_dense 2

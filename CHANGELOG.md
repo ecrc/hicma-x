@@ -22,6 +22,11 @@
   is in GPU memory and the read crashed (segmentation fault in
   `evaluate_gpu_syrk`). It now reads the record like the GEMMs do and keeps
   the FP64 size when the record is not on the host.
+  The CTest and `test_CI.sh` case `gpu_runtime_np2_gpurecv` runs these
+  settings on two ranks.
+- `PARSEC_MCA_mpi_gpu_aware` set to a non-zero value when the MPI library
+  says it does not read GPU memory: HiCMA-X warns and uses 0 instead of
+  letting MPI abort at the first transfer from GPU memory.
 - New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
   and `gpu_runtime_np2` (two ranks), in verify mode.
 

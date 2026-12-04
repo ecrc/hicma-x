@@ -63,6 +63,13 @@ low-rank) and a NaN, on every process grid of the run.
 `gpu_runtime_np2` (two ranks sharing the first GPU) run kind 10 with
 `HICMA_NORM_META=verify` and fail on any norm record whose host copy differs
 from the device copy.
+`gpu_runtime_np2_gpurecv` runs `gpu_runtime_np2` with receives in GPU memory
+(`PARSEC_MCA_mpi_gpu_aware=3`) and the norm records kept out of PaRSEC's
+activation messages (`PARSEC_MCA_runtime_comm_short_limit=0`), so that the
+records of remote operands arrive in GPU memory only. It needs PaRSEC built
+with `PARSEC_MPI_IS_GPU_AWARE` and is skipped when the MPI library says it
+does not read GPU memory (HiCMA-X then moves the transfers through host
+memory).
 
 The stand-alone script runs the same cases plus the data-dependent ones:
 
