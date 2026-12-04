@@ -714,6 +714,21 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu(parsec_tiled_matrix_t* desc
                                                      void *C, void *A, void *B, int m, int n, int k,
                                                      int Crank, int Arank, int Brank);
 
+/**
+ * @brief Read a {norm, precision} record from the host copy of its data
+ *
+ * Pins the host copy of copy->original as a reader for the read, and copies
+ * the record only when that host copy is valid (not INVALID, no transfer in
+ * flight) and has the version of `copy`. A record received in GPU memory
+ * (mpi_gpu_aware with receives in GPU memory, and a record that PaRSEC does
+ * not carry in the activation message) has no such host copy.
+ *
+ * @param[in]  copy The data copy the caller reads (any device)
+ * @param[out] meta The record, when the function returns 1
+ * @return 1 when *meta was filled, 0 when the caller has to read the device
+ */
+int hicma_norm_meta_from_host(parsec_data_copy_t *copy, hicma_tile_meta_t *meta);
+
 void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu(void *this_task_,
                                                                       parsec_tiled_matrix_t* descA,
                                                                       hicma_parsec_params_t *params_tlr,

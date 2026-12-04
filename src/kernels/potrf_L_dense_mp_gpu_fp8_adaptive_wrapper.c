@@ -45,17 +45,26 @@
  * element count to SP before PaRSEC sizes the transfer (the GPU hook reads
  * original->span after this evaluate runs). Tiles owned by a data
  * collection (local TRSM output) are skipped: TRSM already sets their count.
+ *
+ * The record is read on the host, from a host copy that holds it
+ * (hicma_norm_meta_from_host). With mpi_gpu_aware receiving in GPU memory, a
+ * record that PaRSEC does not carry in the activation message (it does for
+ * the default runtime_comm_short_limit) arrives in GPU memory only; reading
+ * it through its pointer here would dereference GPU memory on the host. The
+ * span is then left alone: the tile is staged as FP64-sized, which costs
+ * bytes but not correctness.
  */
 static void hicma_trim_remote_operand(parsec_data_copy_t *tile,
                                       parsec_data_copy_t *meta,
                                       size_t sp_bytes)
 {
+    hicma_tile_meta_t record;
+
     if( NULL == tile || NULL == meta ) return;   /* no runtime decision flow */
     parsec_data_t *original = tile->original;
     if( NULL == original || NULL != original->dc ) return;
-    const void *tile_meta = PARSEC_DATA_COPY_GET_PTR(meta);
-    if( NULL == tile_meta ) return;
-    if( DENSE_SP == hicma_tile_meta_precision(tile_meta) && original->span > sp_bytes ) {
+    if( !hicma_norm_meta_from_host(meta, &record) ) return;
+    if( DENSE_SP == hicma_tile_meta_precision(&record) && original->span > sp_bytes ) {
         original->span = sp_bytes;
     }
 }

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Run-time precision decisions (kind 10): norm records from the host copy
+
+- The GPU GEMMs of kind 10 take the `{norm, precision}` records of their
+  operands from the host copy that TRSM pushes out, instead of a
+  device-to-host copy and a stream synchronization per GEMM, which left the
+  GPU without work (about 23,000 copies and 11,000 synchronizations at
+  N = 40960 on an H100). The host copy is pinned as a reader for the read and
+  used only when it is valid and has the version the task reads; otherwise
+  the GEMM reads the GPU as before. Results are unchanged; kind 10 ran 10 to
+  20 % faster in most cases on an H100.
+- `HICMA_NORM_META=host|device|verify` chooses the path (`device`: the 0.2.0
+  behaviour) and, when set, prints the counts of the reads at exit.
+- Fix: the stage-in sizing of an operand from another rank
+  (`hicma_trim_remote_operand`) read the operand's norm record through its
+  pointer on the host. With receives in GPU memory
+  (`PARSEC_MCA_mpi_gpu_aware` 1 or 3) and records kept out of PaRSEC's
+  activation messages (`PARSEC_MCA_runtime_comm_short_limit=0`), the record
+  is in GPU memory and the read crashed (segmentation fault in
+  `evaluate_gpu_syrk`). It now reads the record like the GEMMs do and keeps
+  the FP64 size when the record is not on the host.
+  The CTest and `test_CI.sh` case `gpu_runtime_np2_gpurecv` runs these
+  settings on two ranks.
+- `PARSEC_MCA_mpi_gpu_aware` set to a non-zero value when the MPI library
+  says it does not read GPU memory: HiCMA-X warns and uses 0 instead of
+  letting MPI abort at the first transfer from GPU memory.
+- New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
+  and `gpu_runtime_np2` (two ranks), in verify mode.
+
 ### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
 
 - `--mx_format mxfp8|nvfp4` (kinds 8, 9 and 10; CUDA, compute capability

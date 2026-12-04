@@ -981,6 +981,14 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
                 fprintf(stderr, YEL "The MPI library does not read GPU memory: remote transfers go through host memory\n" RESET);
         }
         parsec_setenv_mca_param( "mpi_gpu_aware", gpu_aware, &environ );
+    } else if( 0 != strcmp(getenv("PARSEC_MCA_mpi_gpu_aware"), "0") && 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
+        /* The user asked for transfers in GPU memory, on which such an MPI
+         * library aborts (see above): move them through host memory. The
+         * CTest case gpu_runtime_np2_gpurecv is skipped on this message. */
+        if( 0 == params->rank )
+            fprintf(stderr, YEL "PARSEC_MCA_mpi_gpu_aware=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using 0\n" RESET,
+                    getenv("PARSEC_MCA_mpi_gpu_aware"));
+        parsec_setenv_mca_param( "mpi_gpu_aware", "0", &environ );
     }
 #endif
 
