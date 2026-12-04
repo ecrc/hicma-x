@@ -143,6 +143,8 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_dense_band2         1 $P $G --band_dense 2 --maxrank 512
     run gpu_fp8_static          1 $P $G --kind_of_cholesky 8 --adaptive_decision 1 $HPV
     run gpu_fp8_sp              1 $P $G --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
+    # FP32 diagonal tiles at NB = 512: cusolverDnSpotrf's larger workspace on a V100
+    run gpu_fp8_sp_nb512        1 $P --kind_of_problem 2 --N 4096 --NB 512 --gpus $GPUS --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
     if [ "$HIP_BUILD" -eq 0 ]; then
