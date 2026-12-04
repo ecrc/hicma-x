@@ -59,6 +59,10 @@ every element type, both directions and every process grid of the run.
 `matrix_sum` and `matrix_sum_np2` run `testing_matrix_sum`, which checks
 `hicma_parsec_matrix_sum` exactly over FP64, FP32 and mixed tiles (dense and
 low-rank) and a NaN, on every process grid of the run.
+`gpu_runtime_2gpu` (one rank, `--gpus 2`: one GPU where there is only one) and
+`gpu_runtime_np2` (two ranks sharing the first GPU) run kind 10 with
+`HICMA_NORM_META=verify` and fail on any norm record whose host copy differs
+from the device copy.
 
 The stand-alone script runs the same cases plus the data-dependent ones:
 
@@ -158,6 +162,13 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
   rejected at start-up. The TRMM supports partial tiles.
 - `--kind_of_cholesky 10` (runtime decisions) is selected by
   `--adaptive_decision_runtime 1` and forces a dense band.
+- The GPU GEMMs of kind 10 read the `{norm, precision}` record of each
+  operand from its host copy (TRSM pushes it out; from another rank it arrives
+  there) when that copy is pinned, valid and of the version the task reads,
+  else from the GPU. `HICMA_NORM_META=device` always reads the GPU (the 0.2.0
+  behaviour, one device-to-host copy and stream synchronization per GEMM),
+  `verify` reads both and counts the records that differ; set to any value,
+  including `host` (the default), it prints the counts at exit.
 - Kinds 1 to 4 have CUDA bodies only; on HIP they run on the CPU (`--gpus 0`).
 - AMD GPUs (gfx90a) flush FP16 subnormals (|x| < 6.1e-5) to zero in their
   FP16 GEMMs. Adaptive decisions put small entries in FP16, so on AMD GPUs

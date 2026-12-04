@@ -118,70 +118,110 @@ static void hicma_gpu_read_norm_meta(parsec_potrf_stream_workspace_t *ws,
 
 /* The {norm, precision} record a GEMM reads comes from TRSM, which pushes it
  * out to the host (its C_norm flow has pushout set), or from another rank, in
- * which case it arrives on the host. When the host copy holds the version the
- * task reads, take the record from there: no device-to-host copy and no stream
- * synchronization on the GPU manager thread. Reading it from the device costs
- * a round trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s
- * of manager-thread time, for N = 40960 on an H100), during which the GPU runs
- * out of work. Returns 0 when the host copy cannot be used. */
-static int hicma_norm_meta_from_host(const parsec_data_copy_t *used, hicma_tile_meta_t *meta)
+ * which case it arrives on the host. Reading it from the device costs a round
+ * trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s of
+ * manager-thread time, for N = 40960 on an H100), during which the GPU runs
+ * out of work. So the record is taken from the host copy when that copy can be
+ * shown to hold it:
+ * - Lifetime: the task holds a reference on the copy it reads (`used`), and
+ *   the only path that reclaims a host copy, the release of a self-contained
+ *   data in PaRSEC's data.c, gives up while a copy of the data has more than
+ *   one reference.
+ * - No writer during the read: the host copy is pinned as a reader with
+ *   parsec_device_data_copy_try_pin_reader(), the variant for a GPU manager
+ *   thread, which must not wait. Pushouts and write-backs take a host mirror
+ *   only while it has no reader, so the pin fails while one holds it.
+ * - The value: the pinned copy is valid (not INVALID, no transfer in flight)
+ *   and has the version of the copy the task reads. A pushout gives the mirror
+ *   its version and SHARED in its epilog, after the device-to-host copy ended.
+ * Returns 0 when any of this does not hold; the caller then reads the device. */
+static int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
 {
+    parsec_data_copy_t *host;
+    int ok;
+
     if( NULL == used || NULL == used->original ) return 0;
-    const parsec_data_copy_t *host = PARSEC_DATA_GET_COPY(used->original, 0);
-    if( NULL == host || NULL == host->device_private || host->version != used->version ) return 0;
-    memcpy(meta, host->device_private, sizeof(*meta));
-    return 1;
+    host = PARSEC_DATA_GET_COPY(used->original, 0);
+    if( NULL == host ) return 0;
+    if( !parsec_device_data_copy_try_pin_reader(host) ) return 0;
+    parsec_atomic_rmb();
+    ok = (NULL != host->device_private)
+      && (PARSEC_DATA_COHERENCY_INVALID != host->coherency_state)
+      && (PARSEC_DATA_STATUS_UNDER_TRANSFER != host->data_transfer_status)
+      && (host->version == used->version);
+    if( ok ) memcpy(meta, host->device_private, sizeof(*meta));
+    parsec_device_data_copy_unpin_reader(host);
+    return ok;
 }
 
-/* HICMA_NORM_META: "host" (default) reads the host copy when it is current,
- * "device" always reads the device copy (the previous behaviour), "verify"
- * reads both and counts the records that differ. Any value prints counts at exit. */
-static int hicma_norm_meta_mode_v = -1;
-static uint64_t hicma_norm_meta_host_reads, hicma_norm_meta_device_reads, hicma_norm_meta_mismatches;
-static int hicma_norm_meta_mode(void)
+/* HICMA_NORM_META: "host" (default) reads the host copy when it holds the
+ * record, else the device; "device" always reads the device (the behaviour of
+ * 0.2.0); "verify" reads the device and also the host copy, and counts the
+ * records where both are there and differ. Set to any value, the reads are
+ * counted and printed at exit; unset, nothing is counted. Read once under
+ * pthread_once: the GPU managers of a rank can reach their first GEMM at the
+ * same time. */
+enum { HICMA_NORM_META_HOST = 0, HICMA_NORM_META_DEVICE = 1, HICMA_NORM_META_VERIFY = 2 };
+static pthread_once_t hicma_norm_meta_once = PTHREAD_ONCE_INIT;
+static int hicma_norm_meta_mode_v, hicma_norm_meta_stats_v;
+static uint64_t hicma_norm_meta_host_reads;    /* records taken from the host copy */
+static uint64_t hicma_norm_meta_unavailable;   /* records whose host copy could not be used */
+static uint64_t hicma_norm_meta_device_reads;  /* records read from the device */
+static uint64_t hicma_norm_meta_mismatches;    /* verify: host copy usable and different */
+static void hicma_norm_meta_init(void)
 {
-    if( hicma_norm_meta_mode_v < 0 ) {
-        const char *e = getenv("HICMA_NORM_META");
-        hicma_norm_meta_mode_v = (NULL != e && 0 == strcmp(e, "device")) ? 1
-                               : (NULL != e && 0 == strcmp(e, "verify")) ? 2 : 0;
-    }
-    return hicma_norm_meta_mode_v;
+    const char *e = getenv("HICMA_NORM_META");
+    hicma_norm_meta_stats_v = (NULL != e);
+    hicma_norm_meta_mode_v = (NULL != e && 0 == strcmp(e, "device")) ? HICMA_NORM_META_DEVICE
+                           : (NULL != e && 0 == strcmp(e, "verify")) ? HICMA_NORM_META_VERIFY
+                           : HICMA_NORM_META_HOST;
+}
+static inline void hicma_norm_meta_count(uint64_t *counter, uint64_t n)
+{
+    if( hicma_norm_meta_stats_v && 0 != n ) __atomic_fetch_add(counter, n, __ATOMIC_RELAXED);
 }
 __attribute__((destructor)) static void hicma_norm_meta_report(void)
 {
-    if( NULL != getenv("HICMA_NORM_META") ) {
-        fprintf(stderr, "NORM_META: mode= %d host_reads= %lu device_reads= %lu mismatches= %lu\n",
-                hicma_norm_meta_mode_v, (unsigned long)hicma_norm_meta_host_reads,
-                (unsigned long)hicma_norm_meta_device_reads, (unsigned long)hicma_norm_meta_mismatches);
+    static const char *names[] = { "host", "device", "verify" };
+    if( hicma_norm_meta_stats_v ) {
+        fprintf(stderr, "NORM_META: mode= %s host_reads= %lu unavailable= %lu device_reads= %lu mismatches= %lu\n",
+                names[hicma_norm_meta_mode_v], (unsigned long)hicma_norm_meta_host_reads,
+                (unsigned long)hicma_norm_meta_unavailable, (unsigned long)hicma_norm_meta_device_reads,
+                (unsigned long)hicma_norm_meta_mismatches);
     }
 }
 
 /* A_copy/B_copy: the data copies the task reads for A_norm/B_norm. */
 static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
-                                 const void *A_norm, const parsec_data_copy_t *A_copy, hicma_tile_meta_t *A_meta,
-                                 const void *B_norm, const parsec_data_copy_t *B_copy, hicma_tile_meta_t *B_meta)
+                                 const void *A_norm, parsec_data_copy_t *A_copy, hicma_tile_meta_t *A_meta,
+                                 const void *B_norm, parsec_data_copy_t *B_copy, hicma_tile_meta_t *B_meta)
 {
-    const int mode = hicma_norm_meta_mode();
-    hicma_tile_meta_t hA, hB;
-    const int okA = (NULL == A_norm) || (1 != mode && hicma_norm_meta_from_host(A_copy, &hA));
-    const int okB = (NULL == B_norm) || (1 != mode && hicma_norm_meta_from_host(B_copy, &hB));
-    if( okA && okB && 0 == mode ) {
-        if( NULL != A_norm ) *A_meta = hA;
-        if( NULL != B_norm ) *B_meta = hB;
-        __atomic_fetch_add(&hicma_norm_meta_host_reads, 1, __ATOMIC_RELAXED);
-        return;
+    pthread_once(&hicma_norm_meta_once, hicma_norm_meta_init);
+    const int mode = hicma_norm_meta_mode_v;
+    const int nA = (NULL != A_norm), nB = (NULL != B_norm);
+    hicma_tile_meta_t hA, hB, dA, dB;
+    int okA = 0, okB = 0;
+
+    if( HICMA_NORM_META_DEVICE != mode ) {
+        okA = nA && hicma_norm_meta_from_host(A_copy, &hA);
+        okB = nB && hicma_norm_meta_from_host(B_copy, &hB);
+        hicma_norm_meta_count(&hicma_norm_meta_host_reads, okA + okB);
+        hicma_norm_meta_count(&hicma_norm_meta_unavailable, (nA && !okA) + (nB && !okB));
     }
-    hicma_gpu_read_norm_meta(ws, A_norm, A_meta, B_norm, B_meta);
-    __atomic_fetch_add(&hicma_norm_meta_device_reads, 1, __ATOMIC_RELAXED);
-    if( 2 == mode ) {
-        if( (NULL != A_norm && okA && 0 != memcmp(&hA, A_meta, sizeof(hA))) ||
-            (NULL != B_norm && okB && 0 != memcmp(&hB, B_meta, sizeof(hB))) ||
-            !okA || !okB ) {
-            __atomic_fetch_add(&hicma_norm_meta_mismatches, 1, __ATOMIC_RELAXED);
-        } else {
-            __atomic_fetch_add(&hicma_norm_meta_host_reads, 1, __ATOMIC_RELAXED);
-        }
+    /* From the device: every record in device and verify modes, in host mode
+     * only those whose host copy could not be used. */
+    const int devA = nA && (HICMA_NORM_META_HOST != mode || !okA);
+    const int devB = nB && (HICMA_NORM_META_HOST != mode || !okB);
+    if( devA || devB ) {
+        hicma_gpu_read_norm_meta(ws, devA ? A_norm : NULL, &dA, devB ? B_norm : NULL, &dB);
+        hicma_norm_meta_count(&hicma_norm_meta_device_reads, devA + devB);
     }
+    if( HICMA_NORM_META_VERIFY == mode ) {
+        hicma_norm_meta_count(&hicma_norm_meta_mismatches,
+                              (okA && 0 != memcmp(&hA, &dA, sizeof(hA))) + (okB && 0 != memcmp(&hB, &dB, sizeof(hB))));
+    }
+    if( nA ) *A_meta = devA ? dA : hA;
+    if( nB ) *B_meta = devB ? dB : hB;
 }
 
 /* The copy a GPU task reads for a flow: the staged device copy (data_out),

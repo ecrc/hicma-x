@@ -78,6 +78,26 @@ run() {
     fi
 }
 
+# A kind 10 case with HICMA_NORM_META=verify: the GEMMs read every norm record
+# from the device as well as from the host copy, and the case fails on any that
+# differs. Several ranks share the first GPU, so each may use 40 % of its memory.
+run_norm_verify() {
+    local name=$1 ranks=$2 log rc; shift 2
+    if [ "$ranks" -gt 1 ]; then
+        if [ "$MPIRUN" = "skip" ]; then print_warning "$name (needs $ranks ranks)"; skipped=$((skipped+1)); return; fi
+        set -- $MPIRUN -n "$ranks" "$@"
+    fi
+    print_status "$name (HICMA_NORM_META=verify): $*"
+    log=$(HICMA_NORM_META=verify PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_device_hip_memory_use=40 "$@" 2>&1)
+    rc=$?
+    printf '%s\n' "$log"
+    if [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
+        print_success "$name"; passed=$((passed+1))
+    else
+        print_error "$name (exit code $rc, or norm records that differ)"; failed=$((failed+1))
+    fi
+}
+
 # A case that must be refused: passes when the output contains the message
 run_refused() {
     local name=$1 message=$2; shift 2
@@ -145,6 +165,9 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_fp8_sp              1 $P $G --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
+    # kind 10, GEMM operands from another GPU of the rank and from another rank
+    run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7
+    run_norm_verify gpu_runtime_np2  2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     if [ "$HIP_BUILD" -eq 0 ]; then
     run gpu_tlr_mp              1 $P $COMMON --gpus $GPUS --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7
     run gpu_tlr_dp_band2        1 $P $COMMON --gpus $GPUS --kind_of_cholesky 2 --band_dense 2

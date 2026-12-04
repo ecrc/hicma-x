@@ -191,6 +191,21 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_fp8_sp            1 ${P} ${G} --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
     hicma_add_test(gpu_runtime_decision  1 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
+    # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
+    # is one GPU where there is only one) and on another rank: the GEMMs take
+    # the norm records from the host copy. HICMA_NORM_META=verify reads the
+    # device copy as well, and the case fails on any record that differs. The
+    # two ranks share the first GPU, so each may use 40 % of its memory.
+    hicma_add_test(gpu_runtime_2gpu      1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1
+                   --adaptive_decision_runtime 1 --check_tol 1e-7)
+    hicma_add_test(gpu_runtime_np2       2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
+    foreach(t gpu_runtime_2gpu gpu_runtime_np2)
+        if(TEST ${t})
+            set_tests_properties(${t} PROPERTIES
+                ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40"
+                FAIL_REGULAR_EXPRESSION "mismatches= [1-9]")
+        endif()
+    endforeach()
     hicma_add_test(gpu_trmm_adaptive     1 ${T} --N 2000 --K 1500 --NB 256 --gpus 1 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
     if(HICMA_PARSEC_HAVE_CUDA)
         # kinds 1 and 2 have CUDA bodies only

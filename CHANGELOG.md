@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Run-time precision decisions (kind 10): norm records from the host copy
+
+- The GPU GEMMs of kind 10 take the `{norm, precision}` records of their
+  operands from the host copy that TRSM pushes out, instead of a
+  device-to-host copy and a stream synchronization per GEMM, which left the
+  GPU without work (about 23,000 copies and 11,000 synchronizations at
+  N = 40960 on an H100). The host copy is pinned as a reader for the read and
+  used only when it is valid and has the version the task reads; otherwise
+  the GEMM reads the GPU as before. Results are unchanged; kind 10 ran 10 to
+  20 % faster in most cases on an H100.
+- `HICMA_NORM_META=host|device|verify` chooses the path (`device`: the 0.2.0
+  behaviour) and, when set, prints the counts of the reads at exit.
+- New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
+  and `gpu_runtime_np2` (two ranks), in verify mode.
+
 ### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
 
 - `--mx_format mxfp8|nvfp4` (kinds 8, 9 and 10; CUDA, compute capability
