@@ -116,44 +116,6 @@ static void hicma_gpu_read_norm_meta(parsec_potrf_stream_workspace_t *ws,
     if( NULL != B_norm ) *B_meta = host[1];
 }
 
-/* The {norm, precision} record a GEMM reads comes from TRSM, which pushes it
- * out to the host (its C_norm flow has pushout set), or from another rank, in
- * which case it arrives on the host. Reading it from the device costs a round
- * trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s of
- * manager-thread time, for N = 40960 on an H100), during which the GPU runs
- * out of work. So the record is taken from the host copy when that copy can be
- * shown to hold it:
- * - Lifetime: the task holds a reference on the copy it reads (`used`), and
- *   the only path that reclaims a host copy, the release of a self-contained
- *   data in PaRSEC's data.c, gives up while a copy of the data has more than
- *   one reference.
- * - No writer during the read: the host copy is pinned as a reader with
- *   parsec_device_data_copy_try_pin_reader(), the variant for a GPU manager
- *   thread, which must not wait. Pushouts and write-backs take a host mirror
- *   only while it has no reader, so the pin fails while one holds it.
- * - The value: the pinned copy is valid (not INVALID, no transfer in flight)
- *   and has the version of the copy the task reads. A pushout gives the mirror
- *   its version and SHARED in its epilog, after the device-to-host copy ended.
- * Returns 0 when any of this does not hold; the caller then reads the device. */
-static int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
-{
-    parsec_data_copy_t *host;
-    int ok;
-
-    if( NULL == used || NULL == used->original ) return 0;
-    host = PARSEC_DATA_GET_COPY(used->original, 0);
-    if( NULL == host ) return 0;
-    if( !parsec_device_data_copy_try_pin_reader(host) ) return 0;
-    parsec_atomic_rmb();
-    ok = (NULL != host->device_private)
-      && (PARSEC_DATA_COHERENCY_INVALID != host->coherency_state)
-      && (PARSEC_DATA_STATUS_UNDER_TRANSFER != host->data_transfer_status)
-      && (host->version == used->version);
-    if( ok ) memcpy(meta, host->device_private, sizeof(*meta));
-    parsec_device_data_copy_unpin_reader(host);
-    return ok;
-}
-
 /* HICMA_NORM_META: "host" (default) reads the host copy when it holds the
  * record, else the device; "device" always reads the device (the behaviour of
  * 0.2.0); "verify" reads the device and also the host copy, and counts the
@@ -164,8 +126,8 @@ static int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t
 enum { HICMA_NORM_META_HOST = 0, HICMA_NORM_META_DEVICE = 1, HICMA_NORM_META_VERIFY = 2 };
 static pthread_once_t hicma_norm_meta_once = PTHREAD_ONCE_INIT;
 static int hicma_norm_meta_mode_v, hicma_norm_meta_stats_v;
-static uint64_t hicma_norm_meta_host_reads;    /* records taken from the host copy */
-static uint64_t hicma_norm_meta_unavailable;   /* records whose host copy could not be used */
+static uint64_t hicma_norm_meta_host_reads;    /* lookups served by the host copy */
+static uint64_t hicma_norm_meta_unavailable;   /* lookups whose host copy could not be used */
 static uint64_t hicma_norm_meta_device_reads;  /* records read from the device */
 static uint64_t hicma_norm_meta_mismatches;    /* verify: host copy usable and different */
 static void hicma_norm_meta_init(void)
@@ -191,6 +153,55 @@ __attribute__((destructor)) static void hicma_norm_meta_report(void)
     }
 }
 
+/* The {norm, precision} record a GEMM reads comes from TRSM, which pushes it
+ * out to the host (its C_norm flow has pushout set), or from another rank, in
+ * which case it arrives on the host. Reading it from the device costs a round
+ * trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s of
+ * manager-thread time, for N = 40960 on an H100), during which the GPU runs
+ * out of work. So the record is taken from the host copy when that copy can be
+ * shown to hold it:
+ * - Lifetime: the task holds a reference on the copy it reads (`used`), and
+ *   the only path that reclaims a host copy, the release of a self-contained
+ *   data in PaRSEC's data.c, gives up while a copy of the data has more than
+ *   one reference.
+ * - No writer during the read: the host copy is pinned as a reader with
+ *   parsec_device_data_copy_try_pin_reader(), the variant for a GPU manager
+ *   thread, which must not wait. Pushouts and write-backs take a host mirror
+ *   only while it has no reader, so the pin fails while one holds it.
+ * - The value: the pinned copy is valid (not INVALID, no transfer in flight)
+ *   and has the version of the copy the task reads. A pushout gives the mirror
+ *   its version and SHARED in its epilog, after the device-to-host copy ended.
+ * Returns 0 when any of this does not hold; the caller then reads the device. */
+static int hicma_norm_meta_host_copy(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
+{
+    parsec_data_copy_t *host;
+    int ok;
+
+    if( NULL == used || NULL == used->original ) return 0;
+    host = PARSEC_DATA_GET_COPY(used->original, 0);
+    if( NULL == host ) return 0;
+    if( !parsec_device_data_copy_try_pin_reader(host) ) return 0;
+    parsec_atomic_rmb();
+    ok = (NULL != host->device_private)
+      && (PARSEC_DATA_COHERENCY_INVALID != host->coherency_state)
+      && (PARSEC_DATA_STATUS_UNDER_TRANSFER != host->data_transfer_status)
+      && (host->version == used->version);
+    if( ok ) memcpy(meta, host->device_private, sizeof(*meta));
+    parsec_device_data_copy_unpin_reader(host);
+    return ok;
+}
+
+/* hicma_norm_meta_host_copy(), counted: every lookup, by a GEMM or by the
+ * stage-in sizing of a remote operand (hicma_trim_remote_operand), adds to
+ * host_reads or unavailable when HICMA_NORM_META is set. */
+int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
+{
+    pthread_once(&hicma_norm_meta_once, hicma_norm_meta_init);
+    const int ok = hicma_norm_meta_host_copy(used, meta);
+    hicma_norm_meta_count(ok ? &hicma_norm_meta_host_reads : &hicma_norm_meta_unavailable, 1);
+    return ok;
+}
+
 /* A_copy/B_copy: the data copies the task reads for A_norm/B_norm. */
 static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
                                  const void *A_norm, parsec_data_copy_t *A_copy, hicma_tile_meta_t *A_meta,
@@ -203,10 +214,8 @@ static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
     int okA = 0, okB = 0;
 
     if( HICMA_NORM_META_DEVICE != mode ) {
-        okA = nA && hicma_norm_meta_from_host(A_copy, &hA);
+        okA = nA && hicma_norm_meta_from_host(A_copy, &hA);   /* counted there */
         okB = nB && hicma_norm_meta_from_host(B_copy, &hB);
-        hicma_norm_meta_count(&hicma_norm_meta_host_reads, okA + okB);
-        hicma_norm_meta_count(&hicma_norm_meta_unavailable, (nA && !okA) + (nB && !okB));
     }
     /* From the device: every record in device and verify modes, in host mode
      * only those whose host copy could not be used. */

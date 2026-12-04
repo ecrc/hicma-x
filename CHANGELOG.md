@@ -14,6 +14,14 @@
   20 % faster in most cases on an H100.
 - `HICMA_NORM_META=host|device|verify` chooses the path (`device`: the 0.2.0
   behaviour) and, when set, prints the counts of the reads at exit.
+- Fix: the stage-in sizing of an operand from another rank
+  (`hicma_trim_remote_operand`) read the operand's norm record through its
+  pointer on the host. With receives in GPU memory
+  (`PARSEC_MCA_mpi_gpu_aware` 1 or 3) and records kept out of PaRSEC's
+  activation messages (`PARSEC_MCA_runtime_comm_short_limit=0`), the record
+  is in GPU memory and the read crashed (segmentation fault in
+  `evaluate_gpu_syrk`). It now reads the record like the GEMMs do and keeps
+  the FP64 size when the record is not on the host.
 - New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
   and `gpu_runtime_np2` (two ranks), in verify mode.
 

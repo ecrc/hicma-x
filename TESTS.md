@@ -168,7 +168,13 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
   else from the GPU. `HICMA_NORM_META=device` always reads the GPU (the 0.2.0
   behaviour, one device-to-host copy and stream synchronization per GEMM),
   `verify` reads both and counts the records that differ; set to any value,
-  including `host` (the default), it prints the counts at exit.
+  including `host` (the default), it prints the counts at exit. The stage-in
+  sizing of an operand from another rank reads its record the same way and
+  keeps the FP64 size when the record is only in GPU memory, which happens
+  when `PARSEC_MCA_mpi_gpu_aware` receives in GPU memory (1 or 3) and
+  `PARSEC_MCA_runtime_comm_short_limit=0` keeps the records out of PaRSEC's
+  activation messages; with the default limit they arrive on the host. The
+  counts cover every lookup, by the GEMMs and by the stage-in sizing.
 - Kinds 1 to 4 have CUDA bodies only; on HIP they run on the CPU (`--gpus 0`).
 - AMD GPUs (gfx90a) flush FP16 subnormals (|x| < 6.1e-5) to zero in their
   FP16 GEMMs. Adaptive decisions put small entries in FP16, so on AMD GPUs
