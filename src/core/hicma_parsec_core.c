@@ -4223,6 +4223,12 @@ void hicma_parsec_core_syrk_gpu( parsec_tiled_matrix_t* descA,
     int ldam = BLKLDD( descA, m );
     if( DEBUG_INFO ) printf("GPU_syrk:  %d %d\n", m, k);
 
+    /* A low-rank A of rank 0 (a zero tile) adds nothing; the CPU body skips
+     * it too, and a GEMM with m = n = 0 has an invalid ldc for cuBLAS */
+    if( !IS_DENSE(m, k) && 0 == Arank ) {
+        return;
+    }
+
     /* Get handle_cublas */
     parsec_potrf_workspace_t *_ws_gpu = (parsec_potrf_workspace_t *)ws_gpu;
     parsec_potrf_stream_workspace_t *stream_found = lookup_gpu_workspace(cuda_device, cuda_stream, _ws_gpu);
