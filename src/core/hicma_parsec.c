@@ -466,6 +466,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         memset(params->nb_datatype_conversions, 0,
                (size_t)params->counter_stride * sizeof(uint64_t));
     }
+    /* Per-tile POTRF info: a failure of an earlier factorization must not
+     * make the TRSMs of this one skip their tiles (hicma_parsec_potrf_failed) */
+    if( NULL != params->info_gpu ) {
+        memset(params->info_gpu, 0, (size_t)params->NT * sizeof(int));
+    }
 
     /* GEMM operands cached by an earlier factorization (or the warmup) are
      * stale: tiles of this one have other values */
@@ -612,11 +617,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     int ginfo = params->info;
     
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* Allocate memory for GPU error information across all tiles */
+    /* Per-tile POTRF info: written by the GPU POTRF and by the recursive CPU
+     * POTRF, so read it with or without GPUs */
     int *gpotrf_info = calloc(params->NT, sizeof(int));
-    if( params->gpus > 0) {
-        memcpy( (void*)gpotrf_info, (void*)params->info_gpu, params->NT*sizeof(int) );
-    }
+    memcpy( (void*)gpotrf_info, (void*)params->info_gpu, params->NT*sizeof(int) );
 #endif 
 
 #if defined(PARSEC_HAVE_MPI)
@@ -626,10 +630,8 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         MPI_Allreduce( &params->info, &ginfo, 1, MPI_INT, MPI_MAX, (MPI_Comm)parsec->comm_ctx );
         
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* Reduce GPU error information across all processes if GPUs are used */
-        if( params->gpus > 0) {
-            MPI_Allreduce( params->info_gpu, gpotrf_info, params->NT, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        }
+        /* Reduce the per-tile POTRF info across all processes */
+        MPI_Allreduce( params->info_gpu, gpotrf_info, params->NT, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
 #endif
     }
 #endif
@@ -691,13 +693,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    if( params->gpus > 0) {
-        /* Process GPU error information and map to global error index */
-        for(int i = 0; i< params->NT; i++) {
-            if(gpotrf_info[i] > 0) {
-                ginfo = gpotrf_info[i] + i * params->NB;
-                break;
-            }
+    /* Map the first per-tile POTRF failure to a global error index */
+    for(int i = 0; i< params->NT; i++) {
+        if(gpotrf_info[i] > 0) {
+            ginfo = gpotrf_info[i] + i * params->NB;
+            break;
         }
     }
     /* Clean up GPU error information array */
