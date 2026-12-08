@@ -2485,6 +2485,17 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
 
     /* If sparse, disabled auto_band tuning and set band_size_dense to 1 */ 
     if( params->sparse ) {
+        /* --sparse selects the double-precision kinds 6/7 (above), which have
+         * no single-precision workspaces or FP64->FP32 conversion: the
+         * adaptive decisions would mark tiles LOW_RANK_SP that they cannot run */
+        if( params->adaptive_decision || params->adaptive_decision_runtime ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, RED "ERROR: --sparse %d runs the double-precision Cholesky kind %d: "
+                        "--adaptive_decision and --adaptive_decision_runtime are not supported with it\n" RESET,
+                        params->sparse, params->kind_of_cholesky);
+            }
+            exit(1);
+        }
         params->auto_band = 0;
         params->band_size_dense_dp = 1;
         params->band_size_dense_sp = 1;
