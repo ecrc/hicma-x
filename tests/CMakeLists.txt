@@ -73,6 +73,13 @@ if(HICMA_PARSEC_HAVE_CUDA)
         add_executable(${name} ${src})
         target_link_libraries(${name} ${LD_LIB_CUDA_TARGETS})
     endforeach()
+
+    # nvcc links these: the toolkit's library directory is one of its implicit
+    # link directories, which CMake leaves out of the rpath, so they would start
+    # only with CUDA on LD_LIBRARY_PATH (libcublas.so.12: not found).
+    set_property(TARGET testing_mx_quant testing_mx_native testing_dgemv_gpu
+                        testing_dgemm_gpu testing_gemm_gpu
+                 APPEND PROPERTY BUILD_RPATH ${CUDAToolkit_LIBRARY_DIR})
 endif()
 
 if(HICMA_PARSEC_HAVE_HIP)
