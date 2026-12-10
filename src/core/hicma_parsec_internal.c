@@ -374,6 +374,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"band_p", "Row process grid on band, default 1", 0, &params->band_p},
         {"adaptive_decision", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach", 0, &params->adaptive_decision},
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
+        {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
@@ -811,6 +812,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     // Adaptive computation settings - control dynamic behavior
     params->adaptive_decision = 0;          // Disable adaptive tile format decision (0=disabled, >0=enabled)
     params->adaptive_decision_runtime = 0;  // Disable adaptive tile format decision during runtime (0=disabled, >0=enabled)
+    params->decision_fill = 0;              // Static decisions: 1 raises tiles that receive fill-in (hicma_parsec_decision_fill_in)
     params->fp8_scaling = 1;                // Scale FP8 GEMM operands per tile (0=unscaled)
     params->mx_format_name = NULL;          // --mx_format (NULL = none)
     params->mx_format = HICMA_MX_NONE;      // Format of the FP8 tier: FP8 E4M3 scaled per tile
@@ -2485,6 +2487,17 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
 
     /* If sparse, disabled auto_band tuning and set band_size_dense to 1 */ 
     if( params->sparse ) {
+        /* --sparse selects the double-precision kinds 6/7 (above), which have
+         * no single-precision workspaces or FP64->FP32 conversion: the
+         * adaptive decisions would mark tiles LOW_RANK_SP that they cannot run */
+        if( params->adaptive_decision || params->adaptive_decision_runtime ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, RED "ERROR: --sparse %d runs the double-precision Cholesky kind %d: "
+                        "--adaptive_decision and --adaptive_decision_runtime are not supported with it\n" RESET,
+                        params->sparse, params->kind_of_cholesky);
+            }
+            exit(1);
+        }
         params->auto_band = 0;
         params->band_size_dense_dp = 1;
         params->band_size_dense_sp = 1;

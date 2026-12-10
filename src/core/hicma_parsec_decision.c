@@ -38,6 +38,42 @@
  * @param[in] data HICMA PaRSEC data structure
  * @param[in] params HICMA PaRSEC parameters
  */
+static inline int hicma_is_dense_decision(uint16_t d)
+{
+    return DENSE_DP == d || DENSE_SP == d || DENSE_HP == d || DENSE_FP8 == d;
+}
+
+/* Static fill-in correction of the static kinds (set-up time, decisions only,
+ * O(NT^3) on the map). The norm rule judges C(m,n) by its norm before the
+ * factorization, and kinds 8/9 run every GEMM into C(m,n) in C's precision: a
+ * tile that is zero or small there but receives L(m,k) L(n,k)^T during the
+ * factorization (fill-in, e.g. compactly supported kernels) kept the lowest
+ * precision, which capped the accuracy whatever the tolerance. Walk the
+ * columns in factorization order and give C at least the precision of its
+ * strongest update, an update being as precise as the less precise of its
+ * two sources (dense values DENSE_DP < DENSE_SP < DENSE_HP < DENSE_FP8).
+ * Tiles whose updates all have a lowest-precision source are unchanged. */
+static int hicma_parsec_decision_fill_in(hicma_parsec_params_t *params)
+{
+    const int NT = params->NT;
+    uint16_t *d = params->decisions;
+    int raised = 0;
+    for( int n = 1; n < NT; n++ ) {
+        for( int m = n+1; m < NT; m++ ) {
+            uint16_t c = d[n*NT+m];
+            if( !hicma_is_dense_decision(c) ) continue;
+            for( int k = 0; k < n && DENSE_DP != c; k++ ) {
+                uint16_t a = d[k*NT+m], b = d[k*NT+n];
+                if( !hicma_is_dense_decision(a) || !hicma_is_dense_decision(b) ) continue;
+                uint16_t src = (a > b) ? a : b;
+                if( src < c ) c = src;
+            }
+            if( c != d[n*NT+m] ) { d[n*NT+m] = c; raised++; }
+        }
+    }
+    return raised;
+}
+
 void  hicma_parsec_decisions_update( parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params ) {
@@ -46,6 +82,12 @@ void  hicma_parsec_decisions_update( parsec_context_t *parsec,
     if( params->adaptive_decision ) {
         hicma_parsec_decision_make_comp( parsec, params->uplo, (parsec_tiled_matrix_t*)&data->dcA, params, params->norm_tile, params->norm_global, params->decisions );
         params->time_decision_kernel = sync_time_elapsed;
+        /* Static kinds only: kind 10 decides each GEMM from ||A||*||B|| */
+        if( !params->adaptive_decision_runtime && dplasmaLower == params->uplo && params->decision_fill ) {
+            int raised = hicma_parsec_decision_fill_in( params );
+            if( 0 == params->rank && params->verbose > 0 )
+                printf("Decision fill-in: %d tiles raised to the precision of their updates\n", raised);
+        }
     }
 
     /* Count decision */ 

@@ -238,7 +238,7 @@ BODY [type=RECURSIVE]
     small_descT->mat = T;
 
     /* Create recursive task pool for smaller factorization */
-    parsec_dpotrf = dplasma_dpotrf_New(params_tlr->uplo, (parsec_tiled_matrix_t *)small_descT, &this_task->locals.info.value);
+    parsec_dpotrf = dplasma_dpotrf_New(params_tlr->uplo, (parsec_tiled_matrix_t *)small_descT, &params_tlr->info_gpu[k]); /* per-tile POTRF info, read by hicma_parsec_potrf_failed and at the end */
 
     params_tlr->decisions_storage_final[k*descA->lmt+k] = DENSE_DP;
 

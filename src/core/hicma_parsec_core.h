@@ -510,6 +510,10 @@ void hicma_parsec_core_gemm_denseC_lrA_lrB_cpu(parsec_tiled_matrix_t* descA,
 
 /* CPU GEMM for a low-rank C (hicma_parsec_core.c): low-rank A, and a dense or a
  * low-rank B; they return the size of C in bytes */
+/** True if the POTRF of a diagonal tile j <= k failed; prints the first failure once.
+ *  The TRSMs then skip their tile (the factorization reports the failure). */
+int hicma_parsec_potrf_failed( hicma_parsec_params_t *params_tlr, int k );
+
 int hicma_parsec_core_gemm_lrC_lrA_denseB_cpu( parsec_tiled_matrix_t* descA,
         hicma_parsec_params_t *params_tlr,
         parsec_execution_stream_t *es,

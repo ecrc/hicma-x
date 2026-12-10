@@ -673,6 +673,7 @@ typedef struct hicma_parsec_params_s {
     int fixedrk;              /**< Fixed rank threshold for HCORE_GEMM recompression */
     int adaptive_decision;    /**< Enable adaptive tile format decisions */
     int adaptive_decision_runtime;    /**< Enable adaptive tile format decisions during runtime */
+    int decision_fill;        /**< Static decisions: raise tiles to the precision of their strongest update (fill-in) */
     int adaptive_memory;      /**< Enable adaptive memory allocation: 0=memory allocated once; 1=memory reallocated per tile after precision decision */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
     int lookahead;            /**< Lookahead depth */

@@ -412,13 +412,15 @@ size_t hicma_potrf_hcore_workspace_doubles(int mb, int compmaxrank)
 {
     /* From hicma/compute/pzpotrf.c: side-by-side U and V copies, QR taus,
      * the rank x rank products, the new U and V, and the SVD of the 2r x 2r
-     * block (R, sigma, superb) */
+     * block (R factors of both sides, their product, sigma, superb). Sized for
+     * one 2r x 2r block only, HCORE wrote past the element once the ranks of
+     * C and A added up to more than ~1.15 r (heap corruption, SIGBUS in free). */
     size_t r = (size_t)compmaxrank;
     return 2 * (size_t)mb * 2 * r          /* CU, CV */
          + 2 * (size_t)mb                  /* qrtauA, qrtauB */
          + r * r                           /* qrb_aubut, AcolBcolT */
          + 2 * (size_t)mb * 2 * r          /* newU, newV */
-         + (2 * r) * (2 * r)               /* svd_rA, _rA */
+         + 3 * (2 * r) * (2 * r)           /* svd_rA, svd_rB, svd_T: HCORE runs with use_trmm == 0 */
          + (2 * r)                         /* sigma */
          + (2 * r);                        /* superb */
 }

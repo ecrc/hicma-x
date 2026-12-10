@@ -1440,6 +1440,39 @@ void hicma_parsec_core_potrf_cpu( parsec_tiled_matrix_t* descA,
         params_tlr->info = k*descA->mb+iinfo; /* Should return here */
 }
 
+/**
+ * @brief True if the POTRF of a diagonal tile j <= k failed (the matrix, as
+ * compressed or rounded, is not positive definite there)
+ *
+ * The CPU POTRF records the first failure in params->info (k*NB+iinfo), the
+ * GPU POTRF its info per tile in info_gpu (copied on the POTRF's stream, so
+ * it is on the host once the POTRF task has completed). Both were read only
+ * after the factorization, so the TRSMs went on with a failed factor, filled
+ * the panel with NaN, and HCORE stopped on a NaN input (info=-4 in its QR).
+ * The TRSMs skip their tile after a failure instead: the factor is wrong
+ * anyway and the run ends with the failure reported in params->info.
+ */
+int hicma_parsec_potrf_failed( hicma_parsec_params_t *params_tlr, int k )
+{
+    static volatile int reported = 0;
+    int j = -1;
+    if( 0 != params_tlr->info && (params_tlr->info - 1) / params_tlr->NB <= k )
+        j = (params_tlr->info - 1) / params_tlr->NB;
+    if( j < 0 && NULL != params_tlr->info_gpu ) {
+        for( int i = 0; i <= k; i++ ) {
+            if( 0 != params_tlr->info_gpu[i] ) { j = i; break; }
+        }
+    }
+    if( j < 0 )
+        return 0;
+    if( !reported && __sync_bool_compare_and_swap(&reported, 0, 1) ) {
+        fprintf(stderr, "HiCMA-X: the POTRF of diagonal tile %d failed: the matrix is not positive definite "
+                "at this tolerance/precision. The TRSMs of columns %d and later are skipped; the factorization "
+                "reports the failure.\n", j, j);
+    }
+    return 1;
+}
+
 
 /**
  * @brief CPU implementation of TRSM (Triangular Solve) for a single tile
@@ -1467,6 +1500,8 @@ void hicma_parsec_core_trsm_cpu( parsec_tiled_matrix_t* descA,
         parsec_memory_pool_t *p_work_full_sp,
         void *T, void *C, int m, int k, int Crank )
 {
+    if( hicma_parsec_potrf_failed(params_tlr, k) )
+        return;
     int counter_id = es->th_id;
 #if PRINT_RANK > 1
     /* Initialize rank tracking for low-rank tiles */
@@ -4127,6 +4162,8 @@ void hicma_parsec_core_trsm_gpu( parsec_tiled_matrix_t* descA,
         parsec_cuda_exec_stream_t *cuda_stream,
         void *T, void *C, int m, int k ) {
 
+    if( hicma_parsec_potrf_failed(params_tlr, k) )
+        return;
     int counter_id = hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream);
     if(DEBUG_INFO) printf("GPU_trsm %d %d\n", m, k);
 
@@ -4222,6 +4259,12 @@ void hicma_parsec_core_syrk_gpu( parsec_tiled_matrix_t* descA,
     int tempmm = m == descA->mt-1 ? descA->m - m*descA->mb : descA->mb;
     int ldam = BLKLDD( descA, m );
     if( DEBUG_INFO ) printf("GPU_syrk:  %d %d\n", m, k);
+
+    /* A low-rank A of rank 0 (a zero tile) adds nothing; the CPU body skips
+     * it too, and a GEMM with m = n = 0 has an invalid ldc for cuBLAS */
+    if( !IS_DENSE(m, k) && 0 == Arank ) {
+        return;
+    }
 
     /* Get handle_cublas */
     parsec_potrf_workspace_t *_ws_gpu = (parsec_potrf_workspace_t *)ws_gpu;

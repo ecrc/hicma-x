@@ -1104,6 +1104,17 @@ int hicma_parsec_sparse_analysis( parsec_context_t *parsec,
     if( sparse || check )
         hicma_parsec_sparse_analysis_trsm_syrk( (parsec_tiled_matrix_t*)&data->dcA, analysis, params->rank_array, rank, NT, sparse );
 
+    /* Without --sparse no fill-in analysis runs, so final_rank holds the
+     * initial pattern only. The dense-TLR kinds store every tile and a tile of
+     * rank 0 can receive fill-in, so the check (matrix_uncompress.jdf) must
+     * rebuild every off-band tile from its final rank (rank 0 gives a zero
+     * tile); otherwise the filled-in tiles are left out of L. */
+    if( !sparse && check ) {
+        for(int j = 0; j < NT-1; j++)
+            for(int i = j+1; i < NT; i++)
+                analysis->final_rank[j*NT+i] = (uint8_t)1;
+    }
+
     if( sparse ) {
         /* Validate sparse processing parameters */
         assert( band_size_dist > 0 );

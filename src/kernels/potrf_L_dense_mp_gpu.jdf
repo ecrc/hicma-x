@@ -282,7 +282,7 @@ BODY [type=RECURSIVE]
     small_descT->mat = T;
 
     /* Create recursive POTRF task pool */
-    parsec_dpotrf = dplasma_dpotrf_New(params_tlr->uplo, (parsec_tiled_matrix_t *)small_descT, &this_task->locals.info.value);
+    parsec_dpotrf = dplasma_dpotrf_New(params_tlr->uplo, (parsec_tiled_matrix_t *)small_descT, &params_tlr->info_gpu[k]); /* per-tile POTRF info, read by hicma_parsec_potrf_failed and at the end */
 
     params_tlr->decisions_storage_final[k*descA->lmt+k] = DENSE_DP;
 
@@ -504,6 +504,12 @@ BODY [type=RECURSIVE]
     /* Go for the sequential CPU version */
     if( tempmm <= smallnb || DENSE_DP != params_tlr->decisions[k*descA->lmt+m] ) {
         return PARSEC_HOOK_RETURN_NEXT;
+    }
+
+    /* A failed POTRF of column <= k: skip, as hicma_parsec_core_trsm_cpu/gpu do */
+    if( hicma_parsec_potrf_failed(params_tlr, k) ) {
+        this_task->locals.size.value = descA->mb * descA->mb * sizeof(double);
+        return PARSEC_HOOK_RETURN_DONE;
     }
 
     if(DEBUG_INFO) printf("TRSM Recursive: %d %d ; mb %d, nb: %d, band_size_dense: %d\n", m, k, descA->mb, descA->nb, params_tlr->band_size_dense);
