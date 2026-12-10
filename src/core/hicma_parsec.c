@@ -595,14 +595,21 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
 
-    /* Energy of this run (rank 0 has the sums over the nodes) */
+    /* Energy of this run (rank 0 has the sums over the nodes). The total needs
+     * the CPU packages and, in a GPU run, the GPUs; DRAM is added when there is
+     * a counter for it (many AMD CPUs have none). */
     if( 0 == params->rank && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || energy_joules[HICMA_ENERGY_PKG] >= 0.0) ) {
-        double total = 0.0;
-        for( int c = 0; c < HICMA_ENERGY_NB; c++ ) total += (energy_joules[c] > 0.0) ? energy_joules[c] : 0.0;
+        double total = -1.0, power = -1.0;
+        if( energy_joules[HICMA_ENERGY_PKG] >= 0.0 && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || 0 == params->gpus) ) {
+            total = energy_joules[HICMA_ENERGY_PKG];
+            if( energy_joules[HICMA_ENERGY_GPU] > 0.0 ) total += energy_joules[HICMA_ENERGY_GPU];
+            if( energy_joules[HICMA_ENERGY_DRAM] > 0.0 ) total += energy_joules[HICMA_ENERGY_DRAM];
+            power = total / cholesky_time;
+        }
         printf("[****] ENERGY(J) %12.1f : hicma_parsec_cholesky\tgpu= %.1f cpu_pkg= %.1f dram= %.1f "
                "average_power= %.1f W (-1: not measured)\n",
                total, energy_joules[HICMA_ENERGY_GPU], energy_joules[HICMA_ENERGY_PKG],
-               energy_joules[HICMA_ENERGY_DRAM], total / cholesky_time);
+               energy_joules[HICMA_ENERGY_DRAM], power);
         fflush(stdout);
     }
 

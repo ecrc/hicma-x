@@ -450,14 +450,18 @@ counters every 20 ms, for FP64, kind 10 and two processes sharing a GPU.
   have no DRAM counter.
 - One process per node reads the node's counters, so a GPU that two
   processes share counts once; rank 0 prints the sums over the nodes.
-  `--verbose 1` says at start-up which counters are read.
+  The CPU package and DRAM values are given only when every node read
+  them, so a sum never leaves a node out. `--verbose 1` says at start-up
+  which counters are read and, if not, why.
+- The total and `average_power` need the CPU packages and, in a GPU run,
+  the GPUs (-1 otherwise); DRAM is added where it has a counter.
 - The counters cover whole devices and packages: their idle power and any
   other process on them count too.
 - The `R-LO` line has the three values (J) in the three columns before the
   `--gemm_sp` name, for the run whose time it reports (the fastest one with
   `--nruns`). -1 means not measured.
 - `HICMA_ENERGY=0` turns the reading off. HIP builds do not measure the GPU
-  energy yet.
+  energy yet, and the CPU counters are read on Linux only.
 
 ## Options
 

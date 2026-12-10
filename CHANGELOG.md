@@ -10,8 +10,12 @@
   `[****] ENERGY(J)` line next to its time.
 - The `R-LO` line has three more columns before the `--gemm_sp` name: the
   GPU, CPU package and DRAM energy in joules, -1 when not measured.
+- The CPU package and DRAM values are given only when every node read them;
+  the total needs the CPU packages and, in a GPU run, the GPUs.
 - `HICMA_ENERGY=0` turns the reading off. See TESTS.md, "Energy of the
   factorization".
+- New CTest and `test_CI.sh` cases `energy_rlo_np2` and `energy_off_np2`
+  check the layout of the energy columns.
 
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
