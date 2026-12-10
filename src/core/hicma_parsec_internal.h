@@ -820,6 +820,9 @@ typedef struct hicma_parsec_params_s {
     double time_decision_kernel; /**< Kernel decision time */
     double time_decision_sender; /**< Sender decision time */
     double time_syrk_app;     /**< SYRK application time */
+    int energy_enabled;       /**< --energy: read the energy counters (1, default) or not (0); HICMA_ENERGY=0 sets the default to 0 */
+    void *energy;             /**< Energy counters (hicma_parsec_energy.c), NULL before hicma_parsec_energy_init and when --energy 0 */
+    double energy_joules[3];  /**< GPU, CPU package and DRAM energy (J) of the run time_hicma comes from; -1: not measured */
 
     /* ========================================================================
      * Memory usage tracking

@@ -102,6 +102,24 @@ run_norm_verify() {
     fi
 }
 
+# A case that must exit 0 and print a line matching an extended regular expression
+run_match() {
+    local name=$1 ranks=$2 pattern=$3 log rc; shift 3
+    if [ "$ranks" -gt 1 ]; then
+        if [ "$MPIRUN" = "skip" ]; then print_warning "$name (needs $ranks ranks)"; skipped=$((skipped+1)); return; fi
+        set -- $MPIRUN -n "$ranks" "$@"
+    fi
+    print_status "$name: $*"
+    log=$("$@" 2>&1)
+    rc=$?
+    printf '%s\n' "$log"
+    if [ "$rc" -eq 0 ] && printf '%s\n' "$log" | grep -Eq "$pattern"; then
+        print_success "$name"; passed=$((passed+1))
+    else
+        print_error "$name (exit code $rc, or no line matching $pattern)"; failed=$((failed+1))
+    fi
+}
+
 # A case that must be refused: passes when the output contains the message
 run_refused() {
     local name=$1 message=$2; shift 2
@@ -134,6 +152,10 @@ run potrf_autoband_3d       1 $P --N 5400 --NB 540 --fixedacc 1e-8 --maxrank 540
 
 # Two ranks
 run potrf_dense_fp64_np2    2 $P $COMMON
+# The energy columns of the R-LO line: three numbers before the --gemm_sp and --mx_format names
+run_match energy_rlo_np2    2 'R-LO .* -?[0-9]+\.[0-9] -?[0-9]+\.[0-9] -?[0-9]+\.[0-9] [^ ]+ [^ ]+ GITHASH:' $P $COMMON
+run_match energy_off_np2    2 'R-LO .* -1\.0 -1\.0 -1\.0 [^ ]+ [^ ]+ GITHASH:' $P $COMMON --energy 0
+run_match energy_env_off_np2 2 'R-LO .* -1\.0 -1\.0 -1\.0 [^ ]+ [^ ]+ GITHASH:' env HICMA_ENERGY=0 $P $COMMON
 run potrf_tlr_dp_band2_np2  2 $P $COMMON --kind_of_cholesky 2 --band_dense 2
 run potrf_runtime_np2       2 $P $COMMON --adaptive_decision_runtime 1 --check_tol 1e-7
 run potrf_sparse_np2        2 $P $COMMON --sparse 1

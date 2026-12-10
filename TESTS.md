@@ -427,6 +427,46 @@ loses positive definiteness at 1e-2.
 `docs/gb200-configurations.md` lists six configurations for applications on
 GB200 and how to run them, with their residuals and throughput.
 
+## Energy of the factorization
+
+Every Cholesky reports the energy it used, from the hardware counters read
+at its start and at its end:
+
+```
+[****] ENERGY(J)       1614.5 : hicma_parsec_cholesky	gpu= 1036.2 cpu_pkg= 476.2 dram= 102.1 average_power= 439.6 W (-1: not measured)
+```
+
+(FP64, N = 40960, one V100.) On that node the three
+values agreed within 0.5 % with an external sampler that read the same
+counters every 20 ms, for FP64, kind 10 and two processes sharing a GPU.
+
+- `gpu`: the NVML energy counter of the NVIDIA GPUs the processes use
+  (Volta and later). NVML comes with the driver and is opened at run time:
+  a build needs no NVML, and where it is missing the GPU energy is not
+  measured.
+- `cpu_pkg`, `dram`: the RAPL counters of every CPU package (Intel, AMD)
+  through the perf `power` PMU. They need
+  `kernel.perf_event_paranoid` at 0 or below (no root otherwise). Some CPUs
+  have no DRAM counter.
+- One process per node reads the node's counters, so a GPU that two
+  processes share counts once; rank 0 prints the sums over the nodes.
+  The CPU package and DRAM values are given only when every node read
+  them, so a sum never leaves a node out. `--verbose 1` says at start-up
+  which counters are read and, if not, why.
+- The total and `average_power` need the CPU packages and, in a GPU run,
+  the GPUs (-1 otherwise); DRAM is added where it has a counter.
+- The counters cover whole devices and packages: their idle power and any
+  other process on them count too.
+- The `R-LO` line has the three values (J) in the three columns before the
+  `--gemm_sp` name, for the run whose time it reports (the fastest one with
+  `--nruns`). -1 means not measured.
+- `--energy 0` turns the reading off: no counter is opened, no
+  `ENERGY(J)` line is printed, and the three `R-LO` columns are -1.
+  `HICMA_ENERGY=0` in the environment does the same where the command line
+  cannot be changed; `--energy 1` overrides it. Rank 0's setting is used on
+  every rank. HIP builds do not measure the GPU
+  energy yet, and the CPU counters are read on Linux only.
+
 ## Options
 
 Generated from the option table in `src/core/hicma_parsec_internal.c`.
@@ -497,6 +537,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--enable_stochastic_rounding` | int | Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10 |
 | `--nruns` | int | Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse |
 | `--accumulation_fp32` | int | TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1) |
+| `--energy` | flag | Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1). Default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere |
 | `--time_slots` | int | Time slots in kernels |
 | `--sigma` | double | Sigma in kernels |
 | `--beta` | double | Beta in kernels |

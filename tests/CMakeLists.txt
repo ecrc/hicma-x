@@ -167,6 +167,21 @@ if(TEST tensor_gemm_invalid)
 endif()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
+# The energy columns of the R-LO line (hicma_parsec_energy.c): three numbers
+# before the --gemm_sp and --mx_format names, -1 each with --energy 0 or
+# HICMA_ENERGY=0. The readings depend on the machine, so only the layout is
+# checked.
+hicma_add_test(energy_rlo_np2          2 ${P} ${COMMON})
+hicma_add_test(energy_off_np2          2 ${P} ${COMMON} --energy 0)
+hicma_add_test(energy_env_off_np2      2 ${P} ${COMMON})
+if(TEST energy_rlo_np2)
+    set_tests_properties(energy_rlo_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_off_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_env_off_np2 PROPERTIES ENVIRONMENT "HICMA_ENERGY=0"
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+endif()
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)

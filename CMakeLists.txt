@@ -533,6 +533,7 @@ install(FILES
     src/core/hicma_parsec_core.h
     src/core/hicma_parsec_sparse_analysis.h
     src/core/hicma_parsec_rank_statistics.h
+    src/core/hicma_parsec_energy.h
     src/core/hicma_parsec_io.h
     src/core/hicma_parsec_gpu.h
     src/core/hicma_parsec_distribution.h
