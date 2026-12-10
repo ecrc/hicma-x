@@ -38,6 +38,7 @@
 #include "hicma_parsec_core.h"
 #include "hicma_parsec_sparse_analysis.h"
 #include "hicma_parsec_rank_statistics.h"
+#include "hicma_parsec_energy.h"
 #include "hicma_parsec_io.h"
 #include "hicma_parsec_gpu.h"
 #include "hicma_parsec_distribution.h"
