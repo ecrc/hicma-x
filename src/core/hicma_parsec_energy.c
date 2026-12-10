@@ -213,16 +213,23 @@ static int energy_local_busids(hicma_parsec_params_t *params, char (*busids)[HIC
 
 void hicma_parsec_energy_init(hicma_parsec_params_t *params)
 {
-    hicma_energy_t *en = calloc(1, sizeof(*en));
+    hicma_energy_t *en;
     int node_rank, node_size;
-    const char *env = getenv("HICMA_ENERGY");
-    int enabled = !(NULL != env && 0 == strcmp(env, "0"));
 
     for( int c = 0; c < HICMA_ENERGY_NB; c++ ) params->energy_joules[c] = -1.0;
-    params->energy = en;
+    params->energy = NULL;
 
-    /* Collective in any case, so that every rank calls the same MPI functions
-     * whatever its environment says */
+    /* --energy (or HICMA_ENERGY) of rank 0 decides for every rank, so that
+     * all of them make the same collective calls below and in _stop and _fini */
+    MPI_Bcast(&params->energy_enabled, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    if( !params->energy_enabled ) {
+        if( 0 == params->rank && params->verbose > 0 )
+            printf("Energy: not measured (--energy 0 or HICMA_ENERGY=0)\n");
+        return;
+    }
+
+    en = calloc(1, sizeof(*en));
+    params->energy = en;
     MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &en->node_comm);
     MPI_Comm_rank(en->node_comm, &node_rank);
     MPI_Comm_size(en->node_comm, &node_size);
@@ -232,7 +239,7 @@ void hicma_parsec_energy_init(hicma_parsec_params_t *params)
     char (*mine)[HICMA_ENERGY_BUSID_LEN] = calloc(HICMA_ENERGY_MAX_PROC_GPUS, HICMA_ENERGY_BUSID_LEN);
     char (*all)[HICMA_ENERGY_BUSID_LEN] = NULL;
     int missing = 0, node_missing = 0;
-    if( enabled ) missing = energy_local_busids(params, mine);
+    missing = energy_local_busids(params, mine);
     if( en->leader ) all = calloc((size_t)node_size * HICMA_ENERGY_MAX_PROC_GPUS, HICMA_ENERGY_BUSID_LEN);
     MPI_Gather(mine, HICMA_ENERGY_MAX_PROC_GPUS * HICMA_ENERGY_BUSID_LEN, MPI_CHAR,
                all, HICMA_ENERGY_MAX_PROC_GPUS * HICMA_ENERGY_BUSID_LEN, MPI_CHAR, 0, en->node_comm);
@@ -240,7 +247,7 @@ void hicma_parsec_energy_init(hicma_parsec_params_t *params)
     en->nb_leaders = en->leader;
     MPI_Allreduce(MPI_IN_PLACE, &en->nb_leaders, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
 
-    if( en->leader && enabled ) {
+    if( en->leader ) {
         /* The distinct GPUs of the node, in the order the processes list them */
         char (*node_ids)[HICMA_ENERGY_BUSID_LEN] = calloc(HICMA_ENERGY_MAX_NODE_GPUS, HICMA_ENERGY_BUSID_LEN);
         int nb = 0, too_many = 0;
@@ -271,22 +278,18 @@ void hicma_parsec_energy_init(hicma_parsec_params_t *params)
     MPI_Allreduce(MPI_IN_PLACE, oks, HICMA_ENERGY_NB, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
     if( 0 == params->rank && params->verbose > 0 ) {
         static const char *names[HICMA_ENERGY_NB] = { "GPU (NVML)", "CPU package (RAPL)", "DRAM (RAPL)" };
-        if( !enabled ) {
-            printf("Energy: not measured (HICMA_ENERGY=0)\n");
-        } else {
-            for( int c = 0; c < HICMA_ENERGY_NB; c++ ) {
-                const char *what;
-                if( fails[c] )
-                    what = (HICMA_ENERGY_GPU == c) ? "not measured: a node could not read the energy of a GPU it uses (NVML)"
-                                                   : "not measured: a node could not open its counters (kernel.perf_event_paranoid > 0?)";
-                else if( 0 == oks[c] )
-                    what = (HICMA_ENERGY_GPU == c) ? "not measured: no NVIDIA GPU in use" : "not measured: no counter";
-                else if( HICMA_ENERGY_GPU != c && oks[c] < en->nb_leaders )
-                    what = "not measured: some nodes have no counter";
-                else
-                    what = "measured";
-                printf("Energy %s: %s\n", names[c], what);
-            }
+        for( int c = 0; c < HICMA_ENERGY_NB; c++ ) {
+            const char *what;
+            if( fails[c] )
+                what = (HICMA_ENERGY_GPU == c) ? "not measured: a node could not read the energy of a GPU it uses (NVML)"
+                                               : "not measured: a node could not open its counters (kernel.perf_event_paranoid > 0?)";
+            else if( 0 == oks[c] )
+                what = (HICMA_ENERGY_GPU == c) ? "not measured: no NVIDIA GPU in use" : "not measured: no counter";
+            else if( HICMA_ENERGY_GPU != c && oks[c] < en->nb_leaders )
+                what = "not measured: some nodes have no counter";
+            else
+                what = "measured";
+            printf("Energy %s: %s\n", names[c], what);
         }
     }
 }
@@ -314,7 +317,13 @@ void hicma_parsec_energy_stop(hicma_parsec_params_t *params, double joules[HICMA
     double sum[HICMA_ENERGY_NB] = { 0.0, 0.0, 0.0 };
     int fails[HICMA_ENERGY_NB] = { 0, 0, 0 }, oks[HICMA_ENERGY_NB] = { 0, 0, 0 };
 
-    if( NULL != en && en->leader ) {
+    /* --energy 0 (the same on every rank): nothing read, nothing reduced */
+    if( NULL == en ) {
+        for( int c = 0; c < HICMA_ENERGY_NB; c++ ) joules[c] = -1.0;
+        return;
+    }
+
+    if( en->leader ) {
         int state[HICMA_ENERGY_NB];
         memcpy(state, en->state, sizeof(state));
         if( ENERGY_OK == state[HICMA_ENERGY_GPU] ) {
@@ -349,7 +358,7 @@ void hicma_parsec_energy_stop(hicma_parsec_params_t *params, double joules[HICMA
     /* A GPU component counts the nodes that use GPUs: a node without one adds
      * nothing. The CPU components must come from every node, or the sum would
      * leave some out. */
-    int nb_leaders = (NULL != en) ? en->nb_leaders : 0;
+    int nb_leaders = en->nb_leaders;
     for( int c = 0; c < HICMA_ENERGY_NB; c++ ) {
         int complete = (HICMA_ENERGY_GPU == c) ? (goks[c] > 0) : (nb_leaders > 0 && goks[c] == nb_leaders);
         joules[c] = (0 == params->rank && 0 == gfails[c] && complete) ? gsum[c] : -1.0;

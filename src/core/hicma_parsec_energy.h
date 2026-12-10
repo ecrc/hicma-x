@@ -9,7 +9,9 @@
  * where kernel.perf_event_paranoid is 0 or below. The sums over the nodes
  * reach rank 0. A counter that cannot be read is reported as -1.
  *
- * HICMA_ENERGY=0 in the environment turns the readout off.
+ * --energy 0 (or HICMA_ENERGY=0 in the environment, which --energy overrides)
+ * turns the readout off: no counter is opened and no communication is added.
+ * Rank 0's setting is used on every rank.
  *
  * @copyright (c) 2023-2025     Saint Louis University (SLU)
  * @copyright (c) 2023-2025     Massachusetts Institute of Technology (MIT)
@@ -36,7 +38,7 @@ enum { HICMA_ENERGY_GPU = 0, HICMA_ENERGY_PKG = 1, HICMA_ENERGY_DRAM = 2, HICMA_
 /**
  * @brief Open the counters (collective over MPI_COMM_WORLD)
  *
- * Call after the GPUs are set up (hicma_parsec_setup_parsec). Says on rank 0,
+ * Broadcasts params->energy_enabled from rank 0 first. Call after the GPUs are set up (hicma_parsec_setup_parsec). Says on rank 0,
  * with --verbose 1, which counters it found.
  */
 void hicma_parsec_energy_init(hicma_parsec_params_t *params);
@@ -45,7 +47,8 @@ void hicma_parsec_energy_init(hicma_parsec_params_t *params);
 void hicma_parsec_energy_start(hicma_parsec_params_t *params);
 
 /**
- * @brief Read the counters at the end of a measured region (collective)
+ * @brief Read the counters at the end of a measured region (collective; with
+ *        --energy 0 it gives -1 everywhere and does not communicate)
  *
  * @param[out] joules on rank 0: the energy since hicma_parsec_energy_start of
  *             every component, summed over the nodes, or -1 for a component
