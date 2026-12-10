@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Energy of the factorization
+
+- Every Cholesky prints the energy it used: GPUs (NVML, opened at run time)
+  and CPU packages and DRAM (RAPL through the perf `power` PMU), read at its
+  start and end by one process per node and summed over the nodes, in a
+  `[****] ENERGY(J)` line next to its time.
+- The `R-LO` line has three more columns before the `--gemm_sp` name: the
+  GPU, CPU package and DRAM energy in joules, -1 when not measured.
+- `HICMA_ENERGY=0` turns the reading off. See TESTS.md, "Energy of the
+  factorization".
+
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
 - The GPU GEMMs of kind 10 take the `{norm, precision}` records of their

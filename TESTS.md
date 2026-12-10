@@ -427,6 +427,38 @@ loses positive definiteness at 1e-2.
 `docs/gb200-configurations.md` lists six configurations for applications on
 GB200 and how to run them, with their residuals and throughput.
 
+## Energy of the factorization
+
+Every Cholesky reports the energy it used, from the hardware counters read
+at its start and at its end:
+
+```
+[****] ENERGY(J)       1614.5 : hicma_parsec_cholesky	gpu= 1036.2 cpu_pkg= 476.2 dram= 102.1 average_power= 439.6 W (-1: not measured)
+```
+
+(FP64, N = 40960, one V100.) On that node the three
+values agreed within 0.5 % with an external sampler that read the same
+counters every 20 ms, for FP64, kind 10 and two processes sharing a GPU.
+
+- `gpu`: the NVML energy counter of the NVIDIA GPUs the processes use
+  (Volta and later). NVML comes with the driver and is opened at run time:
+  a build needs no NVML, and where it is missing the GPU energy is not
+  measured.
+- `cpu_pkg`, `dram`: the RAPL counters of every CPU package (Intel, AMD)
+  through the perf `power` PMU. They need
+  `kernel.perf_event_paranoid` at 0 or below (no root otherwise). Some CPUs
+  have no DRAM counter.
+- One process per node reads the node's counters, so a GPU that two
+  processes share counts once; rank 0 prints the sums over the nodes.
+  `--verbose 1` says at start-up which counters are read.
+- The counters cover whole devices and packages: their idle power and any
+  other process on them count too.
+- The `R-LO` line has the three values (J) in the three columns before the
+  `--gemm_sp` name, for the run whose time it reports (the fastest one with
+  `--nruns`). -1 means not measured.
+- `HICMA_ENERGY=0` turns the reading off. HIP builds do not measure the GPU
+  energy yet.
+
 ## Options
 
 Generated from the option table in `src/core/hicma_parsec_internal.c`.

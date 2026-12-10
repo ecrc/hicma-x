@@ -2034,6 +2034,8 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lu %lu %lu %lu %lu %lu %lu ", params->nb_gemms[DENSE_DP*params->counter_stride], params->nb_gemms[DENSE_SP*params->counter_stride], params->nb_gemms[DENSE_HP*params->counter_stride], params->nb_gemms[LOW_RANK_DP*params->counter_stride], params->nb_gemms[LOW_RANK_SP*params->counter_stride], params->nb_gemms[DENSE_FP8*params->counter_stride], params->nb_datatype_conversions[0]);
         printf("%d ", params->arena_pinned_memory);
         printf("%d ", params->accumulation_fp32);
+        printf("%.1f %.1f %.1f ", params->energy_joules[HICMA_ENERGY_GPU], params->energy_joules[HICMA_ENERGY_PKG],
+               params->energy_joules[HICMA_ENERGY_DRAM]);
         printf("%s %s ", hicma_gemm_sp_names[params->gemm_sp], hicma_mx_formats[params->mx_format].name);
         printf("GITHASH:%s ", HICMA_PARSEC_REVISION);
         printf("\"");
