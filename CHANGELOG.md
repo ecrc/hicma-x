@@ -12,9 +12,11 @@
   GPU, CPU package and DRAM energy in joules, -1 when not measured.
 - The CPU package and DRAM values are given only when every node read them;
   the total needs the CPU packages and, in a GPU run, the GPUs.
-- `HICMA_ENERGY=0` turns the reading off. See TESTS.md, "Energy of the
-  factorization".
-- New CTest and `test_CI.sh` cases `energy_rlo_np2` and `energy_off_np2`
+- `--energy 0` turns the reading off (no counter opened, no communication
+  added); `HICMA_ENERGY=0` in the environment sets the same default, and
+  `--energy 1` overrides it. See TESTS.md, "Energy of the factorization".
+- New CTest and `test_CI.sh` cases `energy_rlo_np2`, `energy_off_np2` (`--energy 0`)
+  and `energy_env_off_np2` (`HICMA_ENERGY=0`)
   check the layout of the energy columns.
 
 ### Run-time precision decisions (kind 10): norm records from the host copy

@@ -154,7 +154,8 @@ run potrf_autoband_3d       1 $P --N 5400 --NB 540 --fixedacc 1e-8 --maxrank 540
 run potrf_dense_fp64_np2    2 $P $COMMON
 # The energy columns of the R-LO line: three numbers before the --gemm_sp and --mx_format names
 run_match energy_rlo_np2    2 'R-LO .* -?[0-9]+\.[0-9] -?[0-9]+\.[0-9] -?[0-9]+\.[0-9] [^ ]+ [^ ]+ GITHASH:' $P $COMMON
-run_match energy_off_np2    2 'R-LO .* -1\.0 -1\.0 -1\.0 [^ ]+ [^ ]+ GITHASH:' env HICMA_ENERGY=0 $P $COMMON
+run_match energy_off_np2    2 'R-LO .* -1\.0 -1\.0 -1\.0 [^ ]+ [^ ]+ GITHASH:' $P $COMMON --energy 0
+run_match energy_env_off_np2 2 'R-LO .* -1\.0 -1\.0 -1\.0 [^ ]+ [^ ]+ GITHASH:' env HICMA_ENERGY=0 $P $COMMON
 run potrf_tlr_dp_band2_np2  2 $P $COMMON --kind_of_cholesky 2 --band_dense 2
 run potrf_runtime_np2       2 $P $COMMON --adaptive_decision_runtime 1 --check_tol 1e-7
 run potrf_sparse_np2        2 $P $COMMON --sparse 1

@@ -398,6 +398,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10", 0, &params->enable_stochastic_rounding},
         {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
+        {"energy", "Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1); default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere", 3, &params->energy_enabled},
         
         // Kernel parameters
         {"time_slots", "Time slots in kernels", 0, &params->time_slots},
@@ -881,6 +882,10 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->enable_stochastic_rounding = 0; // Disable stochastic rounding by default
     params->nruns = 1;                      // Number of execution runs (for performance measurement) 
     params->accumulation_fp32 = 0;          // False
+    {   /* Energy counters (hicma_parsec_energy.c): on unless HICMA_ENERGY=0; --energy overrides */
+        const char *energy_env = getenv("HICMA_ENERGY");
+        params->energy_enabled = !(NULL != energy_env && 0 == strcmp(energy_env, "0"));
+    }
 
     /* ===========================================
      * Kernel-specific parameters

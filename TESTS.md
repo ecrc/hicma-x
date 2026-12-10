@@ -460,7 +460,11 @@ counters every 20 ms, for FP64, kind 10 and two processes sharing a GPU.
 - The `R-LO` line has the three values (J) in the three columns before the
   `--gemm_sp` name, for the run whose time it reports (the fastest one with
   `--nruns`). -1 means not measured.
-- `HICMA_ENERGY=0` turns the reading off. HIP builds do not measure the GPU
+- `--energy 0` turns the reading off: no counter is opened, no
+  `ENERGY(J)` line is printed, and the three `R-LO` columns are -1.
+  `HICMA_ENERGY=0` in the environment does the same where the command line
+  cannot be changed; `--energy 1` overrides it. Rank 0's setting is used on
+  every rank. HIP builds do not measure the GPU
   energy yet, and the CPU counters are read on Linux only.
 
 ## Options
@@ -533,6 +537,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--enable_stochastic_rounding` | int | Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10 |
 | `--nruns` | int | Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse |
 | `--accumulation_fp32` | int | TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1) |
+| `--energy` | flag | Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1). Default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere |
 | `--time_slots` | int | Time slots in kernels |
 | `--sigma` | double | Sigma in kernels |
 | `--beta` | double | Beta in kernels |
