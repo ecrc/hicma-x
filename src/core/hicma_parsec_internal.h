@@ -675,6 +675,7 @@ typedef struct hicma_parsec_params_s {
     int adaptive_decision_runtime;    /**< Enable adaptive tile format decisions during runtime */
     int decision_fill;        /**< Static decisions: raise tiles to the precision of their strongest update (fill-in) */
     int adaptive_memory;      /**< Enable adaptive memory allocation: 0=memory allocated once; 1=memory reallocated per tile after precision decision */
+    int promotion_pool;       /**< FP64-sized host buffers kept for the FP64 promotions of the run-time decisions with adaptive_memory: -1 auto (default), 0 off, > 0 buffers per process */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
     int lookahead;            /**< Lookahead depth */
     int trmm_window;           /**< Soft TRMM A-panel lookahead; -1 is topology-aware, 0 is unbounded */

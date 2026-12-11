@@ -482,6 +482,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     }
 #endif
 
+    /* Host buffers for the FP64 promotions of the run-time decisions, outside
+     * the timed region like the matrix allocation */
+    hicma_parsec_promotion_pool_fill( params );
+
     /* Synchronize all processes and start timing for accurate measurement */
     MPI_Barrier( MPI_COMM_WORLD );
     SYNC_TIME_START();
@@ -586,6 +590,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->HNB, params->P, params->Q, params->gpus, params->NB, params->N, params->kind_of_cholesky, params->sparse, params->left_looking,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
+
+    /* The promotion buffers that no promotion took; after the time print,
+     * which reads the clock itself */
+    hicma_parsec_promotion_pool_drain( params );
 
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */

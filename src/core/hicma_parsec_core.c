@@ -879,6 +879,209 @@ static void *hicma_host_tile_alloc(size_t bytes)
     return malloc(bytes);
 }
 
+/* Pool of FP64-sized host tile buffers for the FP64 promotions below
+ * (--promotion_pool). A pinned allocation takes milliseconds (4.4 ms for
+ * 8 MB on the H100 node) and the GPU promotion makes it on the thread that
+ * manages the GPU, which submits no work meanwhile. convert_d2s gives the
+ * pool the FP64 buffers it replaces by FP32 ones instead of freeing them,
+ * which costs no allocation. The pool keeps one only while it holds less
+ * than the host memory saved so far (every second buffer when the new ones
+ * are FP32-sized), so the process holds no more than at the matrix
+ * generation. An explicit size beyond what the saved memory covers keeps
+ * every buffer once the offers still to come are just enough to reach it,
+ * which raises the peak by one FP64 tile per buffer beyond the auto size. The
+ * fill tops the pool up before the factorization timer starts if that was
+ * still not enough, and the unused buffers are freed after the time print. A promotion that finds the pool empty allocates as
+ * before. A buffer handed out is the tile's own from then on, freed like the
+ * other tiles. */
+static struct {
+    pthread_mutex_t lock;
+    void **bufs;
+    size_t count;       /* buffers left */
+    size_t cap;         /* room in bufs */
+    size_t recycled;    /* buffers convert_d2s gave instead of freeing them */
+    size_t filled;      /* buffers the fill allocated */
+    size_t saved;       /* host bytes the FP32 buffers of convert_d2s saved */
+    size_t offers_left; /* FP64 buffers convert_d2s has still to offer (explicit sizes) */
+    size_t bytes;       /* size of each */
+    size_t fp32_tiles;  /* local tiles in FP32-sized host buffers at the fill */
+    size_t promotions;  /* host buffers the promotions needed */
+    double fill_time;
+} hicma_promotion_pool = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0 };
+
+/* Room for n buffers; 0 on success */
+static int hicma_promotion_pool_reserve(size_t n)
+{
+    size_t cap = hicma_promotion_pool.cap ? hicma_promotion_pool.cap : 64;
+    void **grown;
+    if( n <= hicma_promotion_pool.cap ) {
+        return 0;
+    }
+    while( cap < n ) {
+        cap *= 2;
+    }
+    grown = (void **)realloc(hicma_promotion_pool.bufs, cap * sizeof(void *));
+    if( NULL == grown ) {
+        return -1;
+    }
+    hicma_promotion_pool.bufs = grown;
+    hicma_promotion_pool.cap = cap;
+    return 0;
+}
+
+/* Buffers the pool should hold. Each tile is promoted at most once. Auto: the
+ * host memory that the smaller host buffers saved (half of these tiles when
+ * FP32-sized), so the pool does not raise the process peak above the matrix
+ * generation, where every tile is FP64 */
+static size_t hicma_promotion_pool_want(const hicma_parsec_params_t *params, size_t saved, size_t dp_bytes)
+{
+    return (params->promotion_pool < 0) ? saved / dp_bytes : (size_t)params->promotion_pool;
+}
+
+/* Only these runs give tiles FP32-sized host buffers (convert_d2s) and promote
+ * them (the GPU runtime GEMM; a CPU GEMM in forced placement) */
+static int hicma_promotion_pool_active(const hicma_parsec_params_t *params)
+{
+    return params->adaptive_decision_runtime && params->adaptive_memory && params->gpus > 0;
+}
+
+/* An FP64-sized host buffer for a promotion: from the pool if it has one */
+static void *hicma_promotion_buffer(size_t bytes)
+{
+    void *ptr = NULL;
+    pthread_mutex_lock(&hicma_promotion_pool.lock);
+    hicma_promotion_pool.promotions++;
+    if( hicma_promotion_pool.count > 0 && bytes <= hicma_promotion_pool.bytes ) {
+        ptr = hicma_promotion_pool.bufs[--hicma_promotion_pool.count];
+    }
+    pthread_mutex_unlock(&hicma_promotion_pool.lock);
+    return (NULL != ptr) ? ptr : hicma_host_tile_alloc(bytes);
+}
+
+void hicma_parsec_promotion_pool_expect(size_t offers)
+{
+    pthread_mutex_lock(&hicma_promotion_pool.lock);
+    hicma_promotion_pool.offers_left = offers;
+    pthread_mutex_unlock(&hicma_promotion_pool.lock);
+}
+
+int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
+                                      size_t bytes, size_t new_bytes)
+{
+    const size_t dp_bytes = (size_t)params->NB * params->NB * sizeof(double);
+    size_t want;
+    int kept = 0;
+
+    if( NULL == ptr || 0 == params->promotion_pool || !hicma_promotion_pool_active(params)
+            || bytes != dp_bytes || new_bytes >= bytes ) {
+        return 0;
+    }
+    pthread_mutex_lock(&hicma_promotion_pool.lock);
+    hicma_promotion_pool.saved += bytes - new_bytes;
+    if( hicma_promotion_pool.offers_left > 0 ) {
+        hicma_promotion_pool.offers_left--;
+    }
+    want = hicma_promotion_pool_want(params, hicma_promotion_pool.saved, dp_bytes);
+    /* Paced: no more than the memory saved so far, unless the offers still
+     * to come could no longer reach an explicit size */
+    if( hicma_promotion_pool.count < want
+            && (hicma_promotion_pool.count < hicma_promotion_pool.saved / dp_bytes
+                || hicma_promotion_pool.count + hicma_promotion_pool.offers_left < want)
+            && 0 == hicma_promotion_pool_reserve(hicma_promotion_pool.count + 1) ) {
+        hicma_promotion_pool.bufs[hicma_promotion_pool.count++] = ptr;
+        hicma_promotion_pool.recycled++;
+        hicma_promotion_pool.bytes = dp_bytes;
+        kept = 1;
+    }
+    pthread_mutex_unlock(&hicma_promotion_pool.lock);
+    return kept;
+}
+
+void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params)
+{
+    const size_t dp_bytes = (size_t)params->NB * params->NB * sizeof(double);
+    size_t fp32_tiles = 0, saved = 0, want = 0;
+    struct timeval t0, t1;
+
+    hicma_promotion_pool.filled = 0;
+    hicma_promotion_pool.fp32_tiles = hicma_promotion_pool.promotions = 0;
+    hicma_promotion_pool.fill_time = 0.0;
+    if( !hicma_promotion_pool_active(params) || NULL == params->tile_host_bytes ) {
+        return;
+    }
+    for( size_t i = 0; i < (size_t)params->MT * params->NT; i++ ) {
+        if( 0 != params->tile_host_bytes[i] && params->tile_host_bytes[i] < dp_bytes ) {
+            fp32_tiles++;
+            saved += dp_bytes - params->tile_host_bytes[i];
+        }
+    }
+    hicma_promotion_pool.fp32_tiles = fp32_tiles;
+    want = hicma_promotion_pool_want(params, saved, dp_bytes);
+    if( want > fp32_tiles ) {
+        want = fp32_tiles;
+    }
+    /* The buffers convert_d2s gave are usually all of them */
+    if( want <= hicma_promotion_pool.count || 0 != hicma_promotion_pool_reserve(want) ) {
+        return;
+    }
+    gettimeofday(&t0, NULL);
+    while( hicma_promotion_pool.count < want ) {
+        void *ptr = hicma_host_tile_alloc(dp_bytes);
+        if( NULL == ptr ) {
+            /* Host memory is short: the promotions allocate the rest. Clear
+             * the failed allocation's error, which a later status check of
+             * this thread would otherwise report as a device error. */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+            if( cudaErrorMemoryAllocation == cudaPeekAtLastError() ) (void)cudaGetLastError();
+#elif defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+            if( hipErrorOutOfMemory == hipPeekAtLastError() ) (void)hipGetLastError();
+#endif
+            break;
+        }
+        hicma_promotion_pool.bufs[hicma_promotion_pool.count++] = ptr;
+        hicma_promotion_pool.filled++;
+    }
+    gettimeofday(&t1, NULL);
+    hicma_promotion_pool.bytes = dp_bytes;
+    hicma_promotion_pool.fill_time = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1.0e6;
+}
+
+void hicma_parsec_promotion_pool_drain(hicma_parsec_params_t *params)
+{
+    struct timeval t0, t1;
+    double free_time;
+
+    gettimeofday(&t0, NULL);
+    for( size_t i = 0; i < hicma_promotion_pool.count; i++ ) {
+        hicma_parsec_host_tile_free(hicma_promotion_pool.bufs[i], 1);
+    }
+    gettimeofday(&t1, NULL);
+    free(hicma_promotion_pool.bufs);
+    hicma_promotion_pool.bufs = NULL;
+    free_time = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1.0e6;
+
+    if( params->verbose && hicma_promotion_pool_active(params) ) {
+        const size_t held = hicma_promotion_pool.recycled + hicma_promotion_pool.filled;
+        /* sums over the processes; times: the slowest process */
+        unsigned long long cnt[6] = { held, hicma_promotion_pool.fp32_tiles,
+                                      hicma_promotion_pool.promotions, held - hicma_promotion_pool.count,
+                                      hicma_promotion_pool.count, hicma_promotion_pool.recycled };
+        unsigned long long sum[6];
+        double tm[2] = { hicma_promotion_pool.fill_time, free_time }, tmax[2];
+        MPI_Reduce(cnt, sum, 6, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+        MPI_Reduce(tm, tmax, 2, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+        if( 0 == params->rank ) {
+            printf("promotion_pool: buffers= %llu (%.1f MB) fp32_tiles= %llu promotions= %llu from_pool= %llu "
+                   "allocated= %llu unused= %llu fill= %.3f s free= %.3f s recycled= %llu\n",
+                   sum[0], sum[0] * (double)params->NB * params->NB * sizeof(double) / 1.0e6,
+                   sum[1], sum[2], sum[3], sum[2] - sum[3], sum[4], tmax[0], tmax[1], sum[5]);
+        }
+    }
+    hicma_promotion_pool.count = hicma_promotion_pool.cap = 0;
+    hicma_promotion_pool.recycled = hicma_promotion_pool.filled = hicma_promotion_pool.saved = 0;
+    hicma_promotion_pool.offers_left = 0;
+}
+
 /* Grow the host copy of tile (m, n) to target_bytes for an FP64 promotion.
  * Only tiles that convert_d2s gave an SP-sized buffer need it: tiles still
  * in their FP64 generation buffer (tile_host_bytes == 0) are only downcast
@@ -899,7 +1102,7 @@ static int hicma_reallocate_tile_on_cpu(hicma_parsec_params_t *params_tlr,
         return 0;  /* already large enough */
     }
 
-    new_cpu_ptr = hicma_host_tile_alloc(target_bytes);
+    new_cpu_ptr = hicma_promotion_buffer(target_bytes);
     if( NULL == new_cpu_ptr ) {
         fprintf(stderr, "Failed to reallocate host C tile to FP64 in GEMM runtime decision (%d, %d, %d)\n",
                 m, n, k);
@@ -938,7 +1141,7 @@ static void *hicma_cpu_promote_tile_fp64(hicma_parsec_params_t *params_tlr,
 
     hicma_parsec_count_datatype_conversion(params_tlr, counter_id);
     if( 0 != *capacity && *capacity < dp_bytes ) {
-        void *C_new = hicma_host_tile_alloc(dp_bytes);
+        void *C_new = hicma_promotion_buffer(dp_bytes);
         if( NULL == C_new || NULL == C_copy || C_copy->device_private != C ) {
             fprintf(stderr, "Failed to move host C tile to an FP64 buffer in CPU GEMM runtime decision (%d, %d, %d)\n",
                     m, n, k);
