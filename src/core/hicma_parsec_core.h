@@ -105,8 +105,9 @@ void hicma_parsec_promotion_pool_expect(size_t offers);
  * @brief Allocate the FP64-sized host buffers that the FP64 promotions of the
  *        run-time decisions take before allocating their own (--promotion_pool),
  *        beyond those convert_d2s gave; a no-op unless --adaptive_decision_runtime
- *        and --adaptive_memory run with GPUs. Called before the factorization
- *        timer starts.
+ *        and --adaptive_memory run with GPUs. Called by the pre-analysis after
+ *        convert_d2s and before the GPU warmup: an idle GPU between the warmup
+ *        and the factorization timer makes the factorization slower.
  */
 void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params);
 

@@ -890,10 +890,12 @@ static void *hicma_host_tile_alloc(size_t bytes)
  * generation. An explicit size beyond what the saved memory covers keeps
  * every buffer once the offers still to come are just enough to reach it,
  * which raises the peak by one FP64 tile per buffer beyond the auto size. The
- * fill tops the pool up before the factorization timer starts if that was
- * still not enough, and the unused buffers are freed after the time print. A promotion that finds the pool empty allocates as
- * before. A buffer handed out is the tile's own from then on, freed like the
- * other tiles. */
+ * fill tops the pool up after convert_d2s, before the GPU warmup, if that was
+ * still not enough, and the unused buffers are freed after the time print of
+ * the factorization; a later factorization of the same pre-analysis
+ * (--nruns in KRR, climate emulator) has no pool. A promotion that finds the
+ * pool empty allocates as before. A buffer handed out is the tile's own from
+ * then on, freed like the other tiles. */
 static struct {
     pthread_mutex_t lock;
     void **bufs;
@@ -1080,6 +1082,9 @@ void hicma_parsec_promotion_pool_drain(hicma_parsec_params_t *params)
     hicma_promotion_pool.count = hicma_promotion_pool.cap = 0;
     hicma_promotion_pool.recycled = hicma_promotion_pool.filled = hicma_promotion_pool.saved = 0;
     hicma_promotion_pool.offers_left = 0;
+    /* Counts of the next factorization, which may not fill */
+    hicma_promotion_pool.fp32_tiles = hicma_promotion_pool.promotions = 0;
+    hicma_promotion_pool.fill_time = 0.0;
 }
 
 /* Grow the host copy of tile (m, n) to target_bytes for an FP64 promotion.

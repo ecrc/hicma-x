@@ -368,6 +368,11 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     }
 #endif
 
+    /* Host buffers for the FP64 promotions of the run-time decisions that
+     * convert_d2s did not give, before the warmup: an idle GPU between the
+     * warmup and the factorization timer makes the factorization slower */
+    hicma_parsec_promotion_pool_fill( params );
+
     /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
     if(params->gpus > 0) {
         parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
@@ -481,10 +486,6 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         hicma_operand_cache_stats(data, operand_cache_stats, 1);
     }
 #endif
-
-    /* Host buffers for the FP64 promotions of the run-time decisions, outside
-     * the timed region like the matrix allocation */
-    hicma_parsec_promotion_pool_fill( params );
 
     /* Synchronize all processes and start timing for accurate measurement */
     MPI_Barrier( MPI_COMM_WORLD );
