@@ -237,6 +237,8 @@ Kinds 8 and 9 have their own kernels, `src/kernels/potrf_L_dense_mp_gpu_fp8.jdf`
 and `potrf_L_dense_mp_gpu_fp8_sp.jdf`: kind 5's (`potrf_L_dense_mp_gpu.jdf`)
 with FP8 branches, and for kind 9 FP32 diagonal tiles, since kind 9 has no
 FP64 tile.
+Kinds 5, 8 and 10 need FP64 diagonal tiles and refuse `--band_dense_dp 0`:
+for FP32 diagonal tiles, use kind 9.
 
 ## Problem kinds (`--kind_of_problem`)
 
