@@ -2625,6 +2625,25 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
                 "for low-rank tiles\n" RESET, params->NT);
     }
 
+#if !GENOMICS
+    /* Kinds 5, 8 and 10 factorize an FP32 diagonal tile in FP32, but their
+     * potrf_dpotrf_send converts the factor from FP64 to FP32 for the TRSMs
+     * whenever decisions_send[k,k] != DENSE_DP, reading the FP32 factor as
+     * FP64: the factorization broke down (info = NB+1). Kind 9 has FP32
+     * diagonal tiles. (GENOMICS sets band_size_dense_dp = 0 itself.) */
+    if( params->band_size_dense_dp < 1
+        && (DENSE_MP_GPU == params->kind_of_cholesky
+            || DENSE_MP_GPU_FP8 == params->kind_of_cholesky
+            || DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky) ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "ERROR: --band_dense_dp %d is not supported with --kind_of_cholesky %d, "
+                    "whose diagonal tiles must be FP64: use --kind_of_cholesky 9 for FP32 diagonal tiles\n" RESET,
+                    params->band_size_dense_dp, params->kind_of_cholesky);
+        }
+        exit(1);
+    }
+#endif
+
     /* Check band_size_* */
     assert( params->band_size_dense >= 1 );
     assert( params->band_size_dense_dp <= params->band_size_dense_sp );

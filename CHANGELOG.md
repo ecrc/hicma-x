@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
+
+- With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10
+  factorized it in FP32, then converted the factor from FP64 to FP32 for the
+  TRSMs of its column (`potrf_dpotrf_send`), so the TRSMs read garbage and the
+  factorization broke down at the second diagonal tile (`info` = NB + 1), on
+  CPUs and GPUs. These kinds now stop at start-up with an error that points
+  to kind 9, the kind with FP32 diagonal tiles. Runs with
+  `--band_dense_dp` ≥ 1 are unchanged. CTest cases
+  `potrf_fp32_diag_refused_kind{5,8,10}`.
+
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
 - The GPU GEMMs of kind 10 take the `{norm, precision}` records of their

@@ -165,6 +165,15 @@ hicma_add_test(tensor_gemm_invalid     1 ${P} ${COMMON} --tensor_gemm 0x18)
 if(TEST tensor_gemm_invalid)
     set_tests_properties(tensor_gemm_invalid PROPERTIES PASS_REGULAR_EXPRESSION "give exactly one FP16 GEMM variant")
 endif()
+# FP32 diagonal tiles (--band_dense_dp 0) are refused at start-up in kinds 5, 8
+# and 10 (their factorization broke down at the second diagonal tile)
+foreach(kind 5 8 10)
+    hicma_add_test(potrf_fp32_diag_refused_kind${kind} 1 ${P} ${COMMON} --kind_of_cholesky ${kind} --band_dense_dp 0)
+    if(TEST potrf_fp32_diag_refused_kind${kind})
+        set_tests_properties(potrf_fp32_diag_refused_kind${kind} PROPERTIES
+            PASS_REGULAR_EXPRESSION "--band_dense_dp 0 is not supported with --kind_of_cholesky ${kind},")
+    endif()
+endforeach()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
