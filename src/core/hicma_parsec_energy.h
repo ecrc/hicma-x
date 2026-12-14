@@ -9,9 +9,9 @@
  * where kernel.perf_event_paranoid is 0 or below. The sums over the nodes
  * reach rank 0. A counter that cannot be read is reported as -1.
  *
- * --energy 0 (or HICMA_ENERGY=0 in the environment, which --energy overrides)
- * turns the readout off: no counter is opened and no communication is added.
- * Rank 0's setting is used on every rank.
+ * The readout is off by default: no counter is opened and no communication is
+ * added. --energy (or HICMA_ENERGY=1 in the environment, which --energy 0
+ * overrides) turns it on. Rank 0's setting is used on every rank.
  *
  * @copyright (c) 2023-2025     Saint Louis University (SLU)
  * @copyright (c) 2023-2025     Massachusetts Institute of Technology (MIT)
