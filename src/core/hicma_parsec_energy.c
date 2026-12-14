@@ -224,7 +224,7 @@ void hicma_parsec_energy_init(hicma_parsec_params_t *params)
     MPI_Bcast(&params->energy_enabled, 1, MPI_INT, 0, MPI_COMM_WORLD);
     if( !params->energy_enabled ) {
         if( 0 == params->rank && params->verbose > 0 )
-            printf("Energy: not measured (--energy 0 or HICMA_ENERGY=0)\n");
+            printf("Energy: not measured (off by default; --energy or HICMA_ENERGY=1 turns it on)\n");
         return;
     }
 
@@ -317,7 +317,7 @@ void hicma_parsec_energy_stop(hicma_parsec_params_t *params, double joules[HICMA
     double sum[HICMA_ENERGY_NB] = { 0.0, 0.0, 0.0 };
     int fails[HICMA_ENERGY_NB] = { 0, 0, 0 }, oks[HICMA_ENERGY_NB] = { 0, 0, 0 };
 
-    /* --energy 0 (the same on every rank): nothing read, nothing reduced */
+    /* Readout off (the same on every rank): nothing read, nothing reduced */
     if( NULL == en ) {
         for( int c = 0; c < HICMA_ENERGY_NB; c++ ) joules[c] = -1.0;
         return;
