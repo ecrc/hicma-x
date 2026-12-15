@@ -490,13 +490,16 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     }
 #endif
 
+    /* Read the start energy counters before the barrier: an NVML read takes
+     * milliseconds per GPU and would otherwise delay the timed factorization */
+    hicma_parsec_energy_start( params );
+
     /* Synchronize all processes and start timing for accurate measurement */
     MPI_Barrier( MPI_COMM_WORLD );
     SYNC_TIME_START();
     struct timeval tstart;
     gettimeofday(&tstart, NULL);
     params->start_time_potrf = tstart.tv_sec + tstart.tv_usec / 1.0e6;
-    hicma_parsec_energy_start( params );
 
     /* Seed skipped/zero-rank tiles; POTRF and TRSM overwrite executed tiles
      * with the precision of their final physical representation. */
@@ -579,16 +582,14 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tend;
     gettimeofday(&tend, NULL);
     double cholesky_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_potrf;
-    double energy_joules[HICMA_ENERGY_NB];
-    hicma_parsec_energy_stop( params, energy_joules );
-    
+
     /* Update best execution time if this run was faster; the energy columns
-     * of the R-LO line come from the same run */
-    if( params->time_hicma == 0.0 || params->time_hicma > cholesky_time ) { 
-        params->time_hicma = cholesky_time; 
-        memcpy( params->energy_joules, energy_joules, sizeof(energy_joules) );
+     * of the R-LO line come from the same run (below) */
+    int fastest_run = ( params->time_hicma == 0.0 || params->time_hicma > cholesky_time );
+    if( fastest_run ) {
+        params->time_hicma = cholesky_time;
     }
-    
+
     /* Display comprehensive performance metrics and statistics */
     SYNC_TIME_PRINT(params->rank, ("hicma_parsec_cholesky" "\tband_size_dense= %d band_size_dist= %d "
                 "lookahead= %d kind_of_problem= %d HNB= %d PxQ= %3d %-3d "
@@ -599,6 +600,14 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->HNB, params->P, params->Q, params->gpus, params->NB, params->N, params->kind_of_cholesky, params->sparse, params->left_looking,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
+
+    /* Read the end energy counters after the time above is printed: the NVML
+     * reads would otherwise be counted in it */
+    double energy_joules[HICMA_ENERGY_NB];
+    hicma_parsec_energy_stop( params, energy_joules );
+    if( fastest_run ) {
+        memcpy( params->energy_joules, energy_joules, sizeof(energy_joules) );
+    }
 
     /* Energy of this run (rank 0 has the sums over the nodes). The total needs
      * the CPU packages and, in a GPU run, the GPUs; DRAM is added when there is
