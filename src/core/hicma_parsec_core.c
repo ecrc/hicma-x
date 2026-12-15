@@ -633,11 +633,20 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
             parsec_atomic_unlock(&oldmaster->lock);
             return -1;
         }
-        int do_unlock = oldmaster->super.obj_reference_count != 1;
+        /* The detach gives up this copy's reference on the data, which may be
+         * the last one, and parsec_data_destruct waits for the lock of the
+         * data, which we hold: keep the data alive past the detach, let go of
+         * the lock, and only then give up the last reference (as PaRSEC's own
+         * eviction does). */
+        int last_reference = (1 == oldmaster->super.obj_reference_count);
+        if( last_reference ) {
+            PARSEC_OBJ_RETAIN(oldmaster);
+        }
         parsec_data_copy_detach(oldmaster, lru_gpu_elem, gpu_device->super.device_index);
         parsec_atomic_wmb();
-        if( do_unlock ) {
-            parsec_atomic_unlock(&oldmaster->lock);
+        parsec_atomic_unlock(&oldmaster->lock);
+        if( last_reference ) {
+            PARSEC_OBJ_RELEASE(oldmaster);
         }
     }
 
@@ -645,7 +654,7 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
     lru_gpu_elem->device_private = NULL;
     gpu_device->super.nb_evictions++;
     gpu_device->data_avail_epoch++;
-    PARSEC_OBJ_RELEASE(lru_gpu_elem);
+    PARSEC_DATA_COPY_RELEASE(lru_gpu_elem);
     return 1;
 }
 

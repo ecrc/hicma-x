@@ -93,7 +93,7 @@ hicma_parsec_change_nb_elts_release_gpu_copies(dplasma_enum_t uplo, parsec_tiled
                         gpu_device->memory, gpu_copy->device_private);
 #endif
                     gpu_copy->device_private = NULL;
-                    PARSEC_OBJ_RELEASE(gpu_copy);
+                    PARSEC_DATA_COPY_RELEASE(gpu_copy);
                     gpu_device->data_avail_epoch++;
                 }
                 parsec_atomic_unlock(&original->lock);
