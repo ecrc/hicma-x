@@ -959,48 +959,6 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
 #endif
     free(value);
 
-#if defined(PARSEC_MPI_IS_GPU_AWARE)
-    /* With a GPU-aware MPI, PaRSEC receives remote data straight into GPU
-     * memory when the successor's task class has a GPU body. The GPU bodies
-     * here return PARSEC_HOOK_RETURN_NEXT for low-rank tiles and run the CPU
-     * body instead, which would then read a copy that exists only on the GPU
-     * (garbage in the low-rank GEMMs and crashes with band_size_dense > 1 on
-     * several ranks). Keep sending from GPU memory (2) but receive in host
-     * memory, unless the user chose a value. */
-    if( NULL == getenv("PARSEC_MCA_mpi_gpu_aware") ) {
-        /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1
-         * and its GTL library linked; otherwise its intra-node copy of a GPU
-         * buffer aborts (process_vm_readv: Bad address) at the first transfer
-         * of a multi-rank GPU run on Frontier. Keep every transfer in host
-         * memory there. */
-        /* Elsewhere, ask the library: an Open MPI without ROCm support over a
-         * UCX without it (histamine) treats a HIP pointer as host memory, and
-         * the InfiniBand registration of the first tile sent from a GPU fails
-         * (ibv_reg_mr: Bad address) and aborts the rank. */
-        char gpu_aware[] = "2";
-        const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
-        char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
-        int mpi_lib_len = 0;
-        if( MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH") ) {
-            if( NULL == mpich_gpu || 0 != strcmp(mpich_gpu, "1") )
-                gpu_aware[0] = '0';
-        } else if( 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
-            gpu_aware[0] = '0';
-            if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 )
-                fprintf(stderr, YEL "The MPI library does not read GPU memory: remote transfers go through host memory\n" RESET);
-        }
-        parsec_setenv_mca_param( "mpi_gpu_aware", gpu_aware, &environ );
-    } else if( 0 != strcmp(getenv("PARSEC_MCA_mpi_gpu_aware"), "0") && 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
-        /* The user asked for transfers in GPU memory, on which such an MPI
-         * library aborts (see above): move them through host memory. The
-         * CTest case gpu_runtime_np2_gpurecv is skipped on this message. */
-        if( 0 == params->rank )
-            fprintf(stderr, YEL "PARSEC_MCA_mpi_gpu_aware=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using 0\n" RESET,
-                    getenv("PARSEC_MCA_mpi_gpu_aware"));
-        parsec_setenv_mca_param( "mpi_gpu_aware", "0", &environ );
-    }
-#endif
-
     // Enable GPU debugging output if verbose mode is enabled
     if(params->gpus > 0 && params->verbose > 5) {
         parsec_setenv_mca_param( "device_show_capabilities", "1", &environ );
@@ -1277,6 +1235,72 @@ static void hicma_parsec_fp_env_restore(hicma_parsec_params_t *params)
     params->fp_env_changed = 0;
 }
 
+#if defined(PARSEC_MPI_IS_GPU_AWARE)
+/* Which memory PaRSEC may hand to MPI (runtime_comm_use_device_types, read by
+ * parsec_init). It is one choice for sending and receiving: unset, MPI sends
+ * from and receives into GPU memory when the library can; ^gpu keeps every
+ * transfer in host memory.
+ *
+ * GPU memory is used only when every tile is dense, so that every task runs on
+ * a GPU. A tile outside the dense band is low rank: the GPU chores decline it
+ * and the CPU body runs, and a remote operand received into GPU memory is then
+ * on a GPU only. PaRSEC writes such a copy back to the host before the CPU body
+ * runs, but on two ranks with --band_dense 2 that write-back never happened and
+ * the factorization stopped at k = 0, so those runs keep transfers in host
+ * memory. The dense band is final only after hicma_parsec_params_check, and
+ * --auto_band chooses it after parsec_init, hence the call from here.
+ *
+ * A user setting of runtime_comm_use_device_types or of the older
+ * mpi_gpu_aware (0 still means ^gpu; PaRSEC ignores other values) is kept,
+ * unless it asks for GPU memory from an MPI library that does not read it. */
+static void hicma_parsec_comm_device_types(const hicma_parsec_params_t *params)
+{
+    const char *user_types = getenv("PARSEC_MCA_runtime_comm_use_device_types");
+    const char *user_legacy = getenv("PARSEC_MCA_mpi_gpu_aware");
+    const int user_host_only = (NULL != user_types && 0 == strcmp(user_types, "^gpu"))
+                               || (NULL == user_types && NULL != user_legacy && 0 == strcmp(user_legacy, "0"));
+    const int all_dense = params->band_size_dense >= params->NT && !params->auto_band;
+
+    /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1 and its
+     * GTL library linked; otherwise its intra-node copy of a GPU buffer aborts
+     * (process_vm_readv: Bad address) at the first transfer of a multi-rank GPU
+     * run on Frontier. Elsewhere, ask the library: an Open MPI without ROCm
+     * support over a UCX without it (histamine) treats a HIP pointer as host
+     * memory, and the InfiniBand registration of the first tile sent from a GPU
+     * fails (ibv_reg_mr: Bad address) and aborts the rank. */
+    int reads_gpu = 1;
+    char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
+    int mpi_lib_len = 0;
+    if( MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH") ) {
+        const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
+        reads_gpu = (NULL != mpich_gpu && 0 == strcmp(mpich_gpu, "1"));
+    } else if( 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
+        reads_gpu = 0;
+    }
+
+    if( NULL != user_types || NULL != user_legacy ) {
+        if( !reads_gpu && !user_host_only ) {
+            /* The CTest case gpu_runtime_np2_gpurecv is skipped on this message */
+            if( 0 == params->rank )
+                fprintf(stderr, YEL "PARSEC_MCA_%s=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using ^gpu\n" RESET,
+                        NULL != user_types ? "runtime_comm_use_device_types" : "mpi_gpu_aware",
+                        NULL != user_types ? user_types : user_legacy);
+            parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+        }
+        return;
+    }
+    if( !reads_gpu ) {
+        if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 )
+            fprintf(stderr, YEL "The MPI library does not read GPU memory: remote transfers go through host memory\n" RESET);
+        parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+    } else if( !all_dense ) {
+        if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 && params->verbose )
+            fprintf(stderr, YEL "Low-rank tiles run on the CPU: remote transfers go through host memory\n" RESET);
+        parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+    }
+}
+#endif
+
 parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_params_t * params)
 {
 	// Set verbose flag for rank 0 only (avoid duplicate output in parallel execution)
@@ -1300,6 +1324,11 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 
 	// CPU threads flush subnormals (--flush_subnormals): the workers inherit it from this thread
 	hicma_parsec_fp_env_flush(params);
+
+#if defined(PARSEC_MPI_IS_GPU_AWARE)
+	// Memory PaRSEC may hand to MPI, now that the dense band is final
+	hicma_parsec_comm_device_types(params);
+#endif
 
 	// Initialize PaRSEC runtime with specified number of cores
 	parsec_context_t* ctx = parsec_init(params->cores,

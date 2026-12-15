@@ -82,8 +82,8 @@ From the build directory, without `mpirun`:
 One MPI rank per node, four GPUs each, in a Slurm allocation of two nodes:
 
 ```
-export PARSEC_MCA_mpi_gpu_aware=0        # for an MPI without CUDA support: PaRSEC sends from host memory
-mpirun -np 2 --map-by ppr:1:node --bind-to none -x PARSEC_MCA_mpi_gpu_aware -x LD_LIBRARY_PATH -x PATH \
+export PARSEC_MCA_runtime_comm_use_device_types=^gpu   # for an MPI without CUDA support: PaRSEC sends from host memory
+mpirun -np 2 --map-by ppr:1:node --bind-to none -x PARSEC_MCA_runtime_comm_use_device_types -x LD_LIBRARY_PATH -x PATH \
     --mca pml ucx -x UCX_NET_DEVICES=mlx5_2:1 \
     ./tests/testing_potrf_tlr --N 405504 <rest of the common part> --gpus 4 <flags of the configuration>
 ```

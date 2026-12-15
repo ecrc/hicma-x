@@ -64,12 +64,17 @@ low-rank) and a NaN, on every process grid of the run.
 `HICMA_NORM_META=verify` and fail on any norm record whose host copy differs
 from the device copy.
 `gpu_runtime_np2_gpurecv` runs `gpu_runtime_np2` with receives in GPU memory
-(`PARSEC_MCA_mpi_gpu_aware=3`) and the norm records kept out of PaRSEC's
+asked for (`PARSEC_MCA_runtime_comm_use_device_types=gpu`) and the norm
+records kept out of PaRSEC's
 activation messages (`PARSEC_MCA_runtime_comm_short_limit=0`), so that the
 records of remote operands arrive in GPU memory only. It needs PaRSEC built
 with `PARSEC_MPI_IS_GPU_AWARE` and is skipped when the MPI library says it
 does not read GPU memory (HiCMA-X then moves the transfers through host
 memory).
+`gpu_tlr_dp_band2_np2` (CUDA) runs kind 2 with `--band_dense 2` on two ranks:
+low-rank tiles run on the CPU, so the transfers stay in host memory. With
+receives in GPU memory it stopped at k = 0, when the threads of a rank were
+not bound to one core (`MPIEXEC_PREFLAGS=--bind-to;none`, or `test_CI.sh`).
 
 The stand-alone script runs the same cases plus the data-dependent ones:
 
@@ -178,7 +183,8 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
   including `host` (the default), it prints the counts at exit. The stage-in
   sizing of an operand from another rank reads its record the same way and
   keeps the FP64 size when the record is only in GPU memory, which happens
-  when `PARSEC_MCA_mpi_gpu_aware` receives in GPU memory (1 or 3) and
+  when MPI receives in GPU memory (every tile dense, or
+  `PARSEC_MCA_runtime_comm_use_device_types=gpu`) and
   `PARSEC_MCA_runtime_comm_short_limit=0` keeps the records out of PaRSEC's
   activation messages; with the default limit they arrive on the host. The
   counts cover every lookup, by the GEMMs and by the stage-in sizing.
@@ -211,12 +217,17 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
 - One process per node is the fastest layout; several ranks per GPU work but
   need `-- --mca device_cuda_memory_use <percent>` (`device_hip_memory_use`
   on AMD GPUs) so that each rank reserves only a share of the device memory.
-- Multi-rank GPU runs send tiles straight from GPU memory only when the MPI
-  library says it reads GPU memory (Open MPI's `MPIX_Query_rocm_support` or
-  `MPIX_Query_cuda_support`, MPICH's `MPIX_GPU_query_support`); otherwise
-  they go through host memory and a start-up note says so. An Open MPI or a
-  UCX built without ROCm cannot read HIP memory. `PARSEC_MCA_mpi_gpu_aware`
-  (0, 1, 2 or 3) overrides the choice.
+- Multi-rank GPU runs send from and receive into GPU memory when every tile
+  is dense (the dense band covers the matrix and `--auto_band` is off) and
+  the MPI library says it reads GPU memory (Open MPI's
+  `MPIX_Query_rocm_support` or `MPIX_Query_cuda_support`, MPICH's
+  `MPIX_GPU_query_support`). Otherwise every transfer goes through host
+  memory (`PARSEC_MCA_runtime_comm_use_device_types=^gpu`): low-rank tiles
+  run on the CPU, and an MPI library that does not read GPU memory gets a
+  start-up note. An Open MPI or a UCX built without ROCm cannot read HIP
+  memory. A user setting of `PARSEC_MCA_runtime_comm_use_device_types`, or
+  of `PARSEC_MCA_mpi_gpu_aware=0`, overrides the choice; PaRSEC ignores the
+  other `mpi_gpu_aware` values.
 
 ## Cholesky kinds (`--kind_of_cholesky`)
 

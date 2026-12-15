@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### PaRSEC past ICLDisco/parsec#892
+
+- PaRSEC is ICLDisco master 8f9f63640 with the `hicma_parsec` patches. Data
+  copies are released with `PARSEC_DATA_COPY_RELEASE`, and the GPU eviction
+  of HiCMA-X lets go of the lock of a data before dropping its last
+  reference, which `parsec_data_destruct` now waits for.
+- PaRSEC replaced `mpi_gpu_aware` with `runtime_comm_use_device_types`, one
+  choice for sending and receiving; HiCMA-X's default of sending from GPU
+  memory and receiving in host memory no longer exists. Multi-rank GPU runs
+  now send from and receive into GPU memory when every tile is dense, and
+  keep every transfer in host memory otherwise: low-rank tiles run on the
+  CPU, and with receives in GPU memory two ranks with `--band_dense 2`
+  stopped at k = 0. New CTest and `test_CI.sh` case `gpu_tlr_dp_band2_np2`.
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10

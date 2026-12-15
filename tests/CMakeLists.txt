@@ -254,19 +254,20 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
                 FAIL_REGULAR_EXPRESSION "mismatches= [1-9]")
         endif()
     endforeach()
-    # The same two ranks with receives in GPU memory (mpi_gpu_aware=3) and the
-    # norm records kept out of PaRSEC's activation messages
-    # (runtime_comm_short_limit=0), so that they land in GPU memory only: the
-    # stage-in sizing of a remote operand (hicma_trim_remote_operand) read
-    # such a record on the host and crashed. Needs a GPU-aware MPI; skipped
-    # when the library says it does not read GPU memory.
+    # The same two ranks with receives in GPU memory asked for
+    # (runtime_comm_use_device_types=gpu) and the norm records kept out of
+    # PaRSEC's activation messages (runtime_comm_short_limit=0), so that they
+    # land in GPU memory only: the stage-in sizing of a remote operand
+    # (hicma_trim_remote_operand) read such a record on the host and crashed.
+    # Needs a GPU-aware MPI; skipped when the library says it does not read GPU
+    # memory.
     if(PARSEC_MPI_IS_GPU_AWARE)
         hicma_add_test(gpu_runtime_np2_gpurecv 2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
         if(TEST gpu_runtime_np2_gpurecv)
             set_tests_properties(gpu_runtime_np2_gpurecv PROPERTIES
-                ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40;PARSEC_MCA_mpi_gpu_aware=3;PARSEC_MCA_runtime_comm_short_limit=0"
+                ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40;PARSEC_MCA_runtime_comm_use_device_types=gpu;PARSEC_MCA_runtime_comm_short_limit=0"
                 FAIL_REGULAR_EXPRESSION "mismatches= [1-9]"
-                SKIP_REGULAR_EXPRESSION "does not read GPU memory: using 0")
+                SKIP_REGULAR_EXPRESSION "does not read GPU memory: using")
         endif()
     endif()
     hicma_add_test(gpu_trmm_adaptive     1 ${T} --N 2000 --K 1500 --NB 256 --gpus 1 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
@@ -274,6 +275,17 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         # kinds 1 and 2 have CUDA bodies only
         hicma_add_test(gpu_tlr_mp        1 ${P} ${COMMON} --gpus 1 --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7)
         hicma_add_test(gpu_tlr_dp_band2  1 ${P} ${COMMON} --gpus 1 --kind_of_cholesky 2 --band_dense 2)
+        # Two ranks with low-rank tiles: their GPU chores decline them and the
+        # CPU body runs, so remote transfers stay in host memory
+        # (hicma_parsec_comm_device_types). With receives in GPU memory, this
+        # case stopped at k = 0, but only with the threads of a rank on several
+        # cores (MPIEXEC_PREFLAGS --bind-to;none, as in the CI configuration):
+        # with each rank bound to one core, it passed either way.
+        hicma_add_test(gpu_tlr_dp_band2_np2 2 ${P} ${G} --kind_of_cholesky 2 --band_dense 2 --maxrank 512)
+        if(TEST gpu_tlr_dp_band2_np2)
+            set_tests_properties(gpu_tlr_dp_band2_np2 PROPERTIES
+                ENVIRONMENT "PARSEC_MCA_device_cuda_memory_use=40")
+        endif()
         # kinds 3 and 4 with a half-precision band (GPU only), and kind 3 with
         # the conversion done by the sender; residuals 8.5e-7 (HP band) and 5e-8
         hicma_add_test(gpu_band_dp_sp_hp     1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5)

@@ -758,7 +758,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu(parsec_tiled_matrix_t* desc
  * Pins the host copy of copy->original as a reader for the read, and copies
  * the record only when that host copy is valid (not INVALID, no transfer in
  * flight) and has the version of `copy`. A record received in GPU memory
- * (mpi_gpu_aware with receives in GPU memory, and a record that PaRSEC does
+ * (MPI receiving in GPU memory, and a record that PaRSEC does
  * not carry in the activation message) has no such host copy.
  *
  * @param[in]  copy The data copy the caller reads (any device)

@@ -93,7 +93,7 @@ run_norm_verify() {
     log=$(HICMA_NORM_META=verify PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_device_hip_memory_use=40 "$@" 2>&1)
     rc=$?
     printf '%s\n' "$log"
-    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using 0"; then
+    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using"; then
         print_warning "$name (the MPI library does not read GPU memory)"; skipped=$((skipped+1))
     elif [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
         print_success "$name"; passed=$((passed+1))
@@ -200,12 +200,15 @@ if [ "$GPUS" -gt 0 ]; then
     # the same with receives in GPU memory and the norm records in GPU memory
     # only (the stage-in sizing of a remote operand crashed on them)
     if [ "$MPI_GPU_AWARE_BUILD" -eq 1 ]; then
-    PARSEC_MCA_mpi_gpu_aware=3 PARSEC_MCA_runtime_comm_short_limit=0 \
+    PARSEC_MCA_runtime_comm_use_device_types=gpu PARSEC_MCA_runtime_comm_short_limit=0 \
     run_norm_verify gpu_runtime_np2_gpurecv 2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     fi
     if [ "$HIP_BUILD" -eq 0 ]; then
     run gpu_tlr_mp              1 $P $COMMON --gpus $GPUS --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7
     run gpu_tlr_dp_band2        1 $P $COMMON --gpus $GPUS --kind_of_cholesky 2 --band_dense 2
+    # two ranks with low-rank tiles: remote transfers stay in host memory
+    PARSEC_MCA_device_cuda_memory_use=40 \
+    run gpu_tlr_dp_band2_np2    2 $P $G --kind_of_cholesky 2 --band_dense 2 --maxrank 512
     run gpu_band_dp_sp_hp       1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5
     run gpu_band_dp_sp_hp_sender 1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-5
     run gpu_band_sp_hp          1 $P $G --kind_of_cholesky 4 --band_dense_sp 4 --check_tol 1e-5
