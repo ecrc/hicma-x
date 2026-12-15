@@ -55,7 +55,7 @@
   `||LL^T-A||_F/||A||_F` went from 4.6e-8 to 8.1e-9 for D2
   (`--kind_of_problem 2`) and from 9.4e-8 to 2.6e-9 for D8. Results of
   kind 10 on CUDA change; a few GEMMs take another precision (D2: 12 of
-  9880 FP16 GEMMs became FP8). No change in factorization time was
+  1689 FP16 GEMMs became FP8). No change in factorization time was
   measured on the H100. There is no option to turn it off.
 
 ### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
