@@ -639,6 +639,14 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
          * the lock, and only then give up the last reference (as PaRSEC's own
          * eviction does). */
         int last_reference = (1 == oldmaster->super.obj_reference_count);
+        /* A data without a collection keeps the host mirror its GPU copy was
+         * written back to until the data can go as a whole
+         * (PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED). Without this GPU copy the
+         * mirror may be all that is left of it: release the data then, as
+         * PaRSEC's own eviction does, or nobody will. */
+        int release_protected_cpu_mirror = (NULL == oldmaster->dc)
+            && (NULL != oldmaster->device_copies[0])
+            && (0 != (oldmaster->device_copies[0]->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED));
         if( last_reference ) {
             PARSEC_OBJ_RETAIN(oldmaster);
         }
@@ -647,6 +655,9 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
         parsec_atomic_unlock(&oldmaster->lock);
         if( last_reference ) {
             PARSEC_OBJ_RELEASE(oldmaster);
+        }
+        if( release_protected_cpu_mirror ) {
+            parsec_data_release_self_contained_data(oldmaster);
         }
     }
 

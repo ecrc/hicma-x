@@ -7,7 +7,9 @@
 - PaRSEC is ICLDisco master 8f9f63640 with the `hicma_parsec` patches. Data
   copies are released with `PARSEC_DATA_COPY_RELEASE`, and the GPU eviction
   of HiCMA-X lets go of the lock of a data before dropping its last
-  reference, which `parsec_data_destruct` now waits for.
+  reference, which `parsec_data_destruct` now waits for. After evicting the
+  GPU copy of a data without a collection, it also releases the data when
+  only its protected host mirror is left, as PaRSEC's eviction does.
 - PaRSEC replaced `mpi_gpu_aware` with `runtime_comm_use_device_types`, one
   choice for sending and receiving; HiCMA-X's default of sending from GPU
   memory and receiving in host memory no longer exists. Multi-rank GPU runs
