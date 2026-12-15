@@ -601,6 +601,20 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
         return -1;
     }
 
+    /* Somebody who is not a reader has claimed the copy. A release of a
+     * self-contained data claims its copies under the lock of the data, and
+     * hands the claims back if one of them resists: nobody files the copy
+     * again then, so it must stay listed. One handed over to the manager is
+     * disposed of wherever it is. (As PaRSEC's own eviction does since
+     * ICLDisco/parsec 49bd83a67.) */
+    if( lru_gpu_elem->readers < 0 ) {
+        parsec_list_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+        if( NULL == *cycling ) {
+            *cycling = lru_gpu_elem;
+        }
+        return -1;
+    }
+
     /* In-use copies will be returned to the LRU by their owner. */
     if( 0 != lru_gpu_elem->readers ) {
         return -1;
@@ -633,12 +647,13 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
             parsec_atomic_unlock(&oldmaster->lock);
             return -1;
         }
-        /* The detach gives up this copy's reference on the data, which may be
-         * the last one, and parsec_data_destruct waits for the lock of the
-         * data, which we hold: keep the data alive past the detach, let go of
-         * the lock, and only then give up the last reference (as PaRSEC's own
-         * eviction does). */
-        int last_reference = (1 == oldmaster->super.obj_reference_count);
+        /* The detach gives up this copy's reference on the data, and
+         * parsec_data_destruct waits for the lock of the data, which we hold.
+         * The copy may hold the last reference by then even if it did not
+         * when we looked: somebody else gives up theirs without taking that
+         * lock. So do not look: keep the data alive past the detach, let go
+         * of the lock, and only then give up our reference (as PaRSEC's own
+         * eviction does since ICLDisco/parsec 49bd83a67). */
         /* A data without a collection keeps the host mirror its GPU copy was
          * written back to until the data can go as a whole
          * (PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED). Without this GPU copy the
@@ -647,15 +662,11 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
         int release_protected_cpu_mirror = (NULL == oldmaster->dc)
             && (NULL != oldmaster->device_copies[0])
             && (0 != (oldmaster->device_copies[0]->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED));
-        if( last_reference ) {
-            PARSEC_OBJ_RETAIN(oldmaster);
-        }
+        PARSEC_OBJ_RETAIN(oldmaster);
         parsec_data_copy_detach(oldmaster, lru_gpu_elem, gpu_device->super.device_index);
         parsec_atomic_wmb();
         parsec_atomic_unlock(&oldmaster->lock);
-        if( last_reference ) {
-            PARSEC_OBJ_RELEASE(oldmaster);
-        }
+        PARSEC_OBJ_RELEASE(oldmaster);
         if( release_protected_cpu_mirror ) {
             parsec_data_release_self_contained_data(oldmaster);
         }

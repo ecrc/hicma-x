@@ -10,8 +10,11 @@
   `device_shift_completion` (completion of GPU tasks on worker threads,
   ICLDisco/parsec#762) stays off by default. Data
   copies are released with `PARSEC_DATA_COPY_RELEASE`, and the GPU eviction
-  of HiCMA-X lets go of the lock of a data before dropping its last
-  reference, which `parsec_data_destruct` now waits for. After evicting the
+  of HiCMA-X holds a reference on a data across the detach of its copy and
+  drops it only after letting go of the lock of the data, which
+  `parsec_data_destruct` now waits for, and keeps listed a copy claimed by a
+  non-reader (as PaRSEC's eviction does since ICLDisco/parsec 49bd83a67).
+  After evicting the
   GPU copy of a data without a collection, it also releases the data when
   only its protected host mirror is left, as PaRSEC's eviction does.
 - PaRSEC replaced `mpi_gpu_aware` with `runtime_comm_use_device_types`, one
