@@ -4,7 +4,11 @@
 
 ### PaRSEC past ICLDisco/parsec#892
 
-- PaRSEC is ICLDisco master 8f9f63640 with the `hicma_parsec` patches. Data
+- PaRSEC is ICLDisco master 8bd668a17 with the `hicma_parsec` patches, and
+  DPLASMA is ICLDisco master 0fcf0f73 with the fork's own commits (its
+  stage-in fix is upstream now, ICLDisco/dplasma#170). PaRSEC's new
+  `device_shift_completion` (completion of GPU tasks on worker threads,
+  ICLDisco/parsec#762) stays off by default. Data
   copies are released with `PARSEC_DATA_COPY_RELEASE`, and the GPU eviction
   of HiCMA-X lets go of the lock of a data before dropping its last
   reference, which `parsec_data_destruct` now waits for. After evicting the
