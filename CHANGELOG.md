@@ -30,6 +30,23 @@
 - New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
   and `gpu_runtime_np2` (two ranks), in verify mode.
 
+### Run-time precision decisions (kind 10): FP16 operands scaled on CUDA
+
+- The FP16 GEMMs of the run-time decision scale their operands on CUDA as
+  they already did on HIP: each operand is multiplied by the power of two
+  that maps its Frobenius norm into (2^13, 2^14] before the conversion to
+  FP16, and the GEMM's alpha divides the two factors out (exact). The
+  decision gives FP16 to GEMMs whose operands are small, and many of their
+  entries were FP16 subnormals. NVIDIA tensor cores keep subnormals, but with
+  fewer significant bits, so for an operand with a Frobenius norm below
+  NB/16384 the conversion error could exceed what the rule charges. At
+  N = 40960, NB = 1024, `--fixedacc 1e-8` on an H100,
+  `||LL^T-A||_F/||A||_F` went from 4.6e-8 to 8.1e-9 for D2
+  (`--kind_of_problem 2`) and from 9.4e-8 to 2.6e-9 for D8. Results of
+  kind 10 on CUDA change; a few GEMMs take another precision (D2: 12 of
+  9880 FP16 GEMMs became FP8). No change in factorization time was
+  measured on the H100. There is no option to turn it off.
+
 ### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
 
 - `--mx_format mxfp8|nvfp4` (kinds 8, 9 and 10; CUDA, compute capability
