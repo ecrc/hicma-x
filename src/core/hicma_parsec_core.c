@@ -240,13 +240,14 @@ static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
 
 /* FP16 operands of the run-time-decision GEMM. The decision picks FP16 when
  * ||A||*||B|| is small, so most entries of A and B can be FP16 subnormals
- * (|x| < 6.1e-5). NVIDIA tensor cores keep those, but the FP16 matrix
- * instructions of gfx90a flush them to zero, which lost such updates entirely
- * (kind 10 residual 1.3e-6 instead of 4e-9 on an MI210). On HIP, scale each
- * operand by the power of two that maps its Frobenius norm, a bound on every
- * entry, to 2^14: exact, no overflow, and entries down to about 2^-28 of the
- * norm stay normal; the GEMM's alpha is divided by the two scales. */
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+ * (|x| < 6.1e-5). The FP16 matrix instructions of gfx90a flush them to zero,
+ * which lost such updates entirely (kind 10 residual 1.3e-6 instead of 4e-9
+ * on an MI210). NVIDIA tensor cores keep them, but a subnormal has fewer
+ * significant bits the smaller it is (below 2^-25 none), which put D2 at N =
+ * 40960, --fixedacc 1e-8 at 4.6 times the requested accuracy on an H100. So
+ * scale each operand by the power of two that maps its Frobenius norm, a bound
+ * on every entry, to 2^14: exact, no overflow, and entries down to about 2^-28
+ * of the norm stay normal; the GEMM's alpha is divided by the two scales. */
 static float hicma_fp16_operand_scale(double fnorm)
 {
     if( !(fnorm > 0.0) || !isfinite(fnorm) ) {
@@ -257,12 +258,12 @@ static float hicma_fp16_operand_scale(double fnorm)
     e = !(e < 60.0) ? 60.0 : (e < -60.0 ? -60.0 : e);
     return ldexpf(1.0f, (int)e);
 }
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 #define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
     HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
 #define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
     HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
 #else
-#define hicma_fp16_operand_scale(fnorm) 1.0f
 #define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
     HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, NULL, st) )
 #define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
@@ -5126,7 +5127,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         }
 
     } else if( DENSE_HP == new_decision ){
-        /* 1 except on HIP, see hicma_fp16_operand_scale */
+        /* powers of two, see hicma_fp16_operand_scale */
         const float scale_A = hicma_fp16_operand_scale(Anorm);
         const float scale_B = hicma_fp16_operand_scale(Bnorm);
         const float unscale = 1.0f / (scale_A * scale_B);
