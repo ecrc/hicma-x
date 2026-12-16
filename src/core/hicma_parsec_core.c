@@ -258,17 +258,6 @@ static float hicma_fp16_operand_scale(double fnorm)
     e = !(e < 60.0) ? 60.0 : (e < -60.0 ? -60.0 : e);
     return ldexpf(1.0f, (int)e);
 }
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-#define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
-#define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, F, ldf, OMNICAST_FP16, H, ldh, m, n, HICMA_OMNICAST_SCALED(s), st) )
-#else
-#define HICMA_D2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP64, F, ldf, OMNICAST_FP16, H, ldh, m, n, NULL, st) )
-#define HICMA_S2H_SCALED(m, n, F, ldf, H, ldh, s, st) \
-    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, F, ldf, OMNICAST_FP16, H, ldh, m, n, NULL, st) )
-#endif
 #endif
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
