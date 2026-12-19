@@ -13,6 +13,25 @@
   `--band_dense_dp` ≥ 1 are unchanged. CTest cases
   `potrf_fp32_diag_refused_kind{5,8,10}`.
 
+### Run-time precision decisions (kind 10): pool of FP64 promotion buffers
+
+- With `--adaptive_decision_runtime 1`, `--adaptive_memory 1` and GPUs, a
+  GEMM that promotes a tile stored in FP32 to FP64 needs an FP64-sized pinned
+  host buffer. It took one from `cudaMallocHost`/`hipHostMalloc` during the
+  factorization, milliseconds each on the thread that drives the GPU. The
+  buffers now come from a pool: the FP64 buffers that the conversion to FP32
+  (`convert_d2s`) would free, topped up before the GPU warmup if needed;
+  the unused ones are freed after the factorization. A promotion that finds
+  the pool empty allocates as before.
+- `--promotion_pool`: -1 (default) keeps as many buffers as the host memory
+  saved by the tiles stored in FP32, so the peak of the process, at the
+  matrix generation, does not grow, but the host memory no longer drops
+  during the factorization; 0 turns the pool off (the previous behaviour);
+  n > 0 keeps n buffers per process.
+- With `--verbose`, a `promotion_pool:` line gives the buffers held, the
+  promotions, and how many took a pool buffer; the initial parameter print
+  has a `promotion_pool=` field. CTest case `gpu_runtime_promotion_pool`.
+
 ### Energy of the factorization
 
 - With `--energy`, every Cholesky prints the energy it used: GPUs (NVML,
