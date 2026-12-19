@@ -13,6 +13,7 @@ set(SRC
     core/hicma_parsec_core.c
     core/hicma_parsec_core_trmm.c
     core/hicma_parsec_gpu.c
+    core/hicma_parsec_energy.c
     kernels/hicma_kernel_time.c
     kernels/potrf_common.c
     
@@ -233,7 +234,8 @@ elseif(HICMA_PARSEC_HAVE_HIP)
 endif()
 target_link_libraries(hicma_parsec
     PUBLIC parsec dplasma hcore starsh
-    ${_hicma_dep_scope} omnicast LAPACKE::LAPACKE ${_hicma_gpu_libs} ${MPI_C_LIBRARIES} ${MPI_CXX_LIBRARIES} stdc++)
+    ${_hicma_dep_scope} omnicast LAPACKE::LAPACKE ${_hicma_gpu_libs} ${MPI_C_LIBRARIES} ${MPI_CXX_LIBRARIES} stdc++
+    PRIVATE ${CMAKE_DL_LIBS})  # dlopen of NVML for the energy counters
 
 # Calls inside the library bind to its own functions. The library exports
 # generic names (parse_arguments, and from STARS-H diff, cube, Gaussian, ...);

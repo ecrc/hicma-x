@@ -131,6 +131,9 @@ parsec_context_t * hicma_parsec_init( int argc, char ** argv,
     /* Step 6: Create and configure PaRSEC execution context */
     parsec = hicma_parsec_setup_parsec(argc, argv, params);
 
+    /* Step 6b: Open the energy counters (after the GPUs are set up) */
+    hicma_parsec_energy_init(params);
+
     /* Step 7: Display initial parameter configuration for verification */
     hicma_parsec_params_print_initial(params);
 
@@ -368,6 +371,11 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     }
 #endif
 
+    /* Host buffers for the FP64 promotions of the run-time decisions that
+     * convert_d2s did not give, before the warmup: an idle GPU between the
+     * warmup and the factorization timer makes the factorization slower */
+    hicma_parsec_promotion_pool_fill( params );
+
     /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
     if(params->gpus > 0) {
         parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
@@ -482,6 +490,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     }
 #endif
 
+    /* Read the start energy counters before the barrier: an NVML read takes
+     * milliseconds per GPU and would otherwise delay the timed factorization */
+    hicma_parsec_energy_start( params );
+
     /* Synchronize all processes and start timing for accurate measurement */
     MPI_Barrier( MPI_COMM_WORLD );
     SYNC_TIME_START();
@@ -570,12 +582,14 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tend;
     gettimeofday(&tend, NULL);
     double cholesky_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_potrf;
-    
-    /* Update best execution time if this run was faster */
-    if( params->time_hicma == 0.0 || params->time_hicma > cholesky_time ) { 
-        params->time_hicma = cholesky_time; 
+
+    /* Update best execution time if this run was faster; the energy columns
+     * of the R-LO line come from the same run (below) */
+    int fastest_run = ( params->time_hicma == 0.0 || params->time_hicma > cholesky_time );
+    if( fastest_run ) {
+        params->time_hicma = cholesky_time;
     }
-    
+
     /* Display comprehensive performance metrics and statistics */
     SYNC_TIME_PRINT(params->rank, ("hicma_parsec_cholesky" "\tband_size_dense= %d band_size_dist= %d "
                 "lookahead= %d kind_of_problem= %d HNB= %d PxQ= %3d %-3d "
@@ -586,6 +600,36 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->HNB, params->P, params->Q, params->gpus, params->NB, params->N, params->kind_of_cholesky, params->sparse, params->left_looking,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
+
+    /* Read the end energy counters after the time above is printed: the NVML
+     * reads would otherwise be counted in it */
+    double energy_joules[HICMA_ENERGY_NB];
+    hicma_parsec_energy_stop( params, energy_joules );
+    if( fastest_run ) {
+        memcpy( params->energy_joules, energy_joules, sizeof(energy_joules) );
+    }
+
+    /* Energy of this run (rank 0 has the sums over the nodes). The total needs
+     * the CPU packages and, in a GPU run, the GPUs; DRAM is added when there is
+     * a counter for it (many AMD CPUs have none). */
+    if( 0 == params->rank && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || energy_joules[HICMA_ENERGY_PKG] >= 0.0) ) {
+        double total = -1.0, power = -1.0;
+        if( energy_joules[HICMA_ENERGY_PKG] >= 0.0 && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || 0 == params->gpus) ) {
+            total = energy_joules[HICMA_ENERGY_PKG];
+            if( energy_joules[HICMA_ENERGY_GPU] > 0.0 ) total += energy_joules[HICMA_ENERGY_GPU];
+            if( energy_joules[HICMA_ENERGY_DRAM] > 0.0 ) total += energy_joules[HICMA_ENERGY_DRAM];
+            power = total / cholesky_time;
+        }
+        printf("[****] ENERGY(J) %12.1f : hicma_parsec_cholesky\tgpu= %.1f cpu_pkg= %.1f dram= %.1f "
+               "average_power= %.1f W (-1: not measured)\n",
+               total, energy_joules[HICMA_ENERGY_GPU], energy_joules[HICMA_ENERGY_PKG],
+               energy_joules[HICMA_ENERGY_DRAM], power);
+        fflush(stdout);
+    }
+
+    /* The promotion buffers that no promotion took; after the time print,
+     * which reads the clock itself */
+    hicma_parsec_promotion_pool_drain( params );
 
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */
@@ -848,6 +892,7 @@ void hicma_parsec_fini( parsec_context_t* parsec,
 
     /* Display final computation statistics and results */
     hicma_parsec_params_print_final( argc, argv, params, analysis );
+    hicma_parsec_energy_fini( params );
 
     /* Deallocate all memory resources used by HiCMA */
     hicma_parsec_free_memory( parsec, data, params, params_kernel, analysis );

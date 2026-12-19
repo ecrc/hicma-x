@@ -33,6 +33,7 @@ and AMD GPUs, from one node to many.
 | look up an option, a Cholesky kind or a problem kind | [TESTS.md: Options](TESTS.md#options), [Cholesky kinds](TESTS.md#cholesky-kinds---kind_of_cholesky), [Problem kinds](TESTS.md#problem-kinds---kind_of_problem) |
 | choose the GPU GEMM types (`--gemm_hp`, `--gemm_sp`) | [TESTS.md: GPU GEMM types](TESTS.md#gpu-gemm-types---gemm_hp---gemm_sp) |
 | make runs fast (process binding, grid, tile size, GPUs, operand caches) | [TESTS.md: Tuning notes](TESTS.md#tuning-notes) |
+| measure the energy of a factorization | [TESTS.md: Energy of the factorization](TESTS.md#energy-of-the-factorization) |
 | check what is supported and the known limitations | [RELEASE.md](RELEASE.md) |
 | upgrade from 0.1.0 | [RELEASE.md: Upgrading from 0.1.0](RELEASE.md#upgrading-from-010) |
 | see every change | [CHANGELOG.md](CHANGELOG.md) |

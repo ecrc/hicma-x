@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
+
+- With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10
+  factorized it in FP32, then converted the factor from FP64 to FP32 for the
+  TRSMs of its column (`potrf_dpotrf_send`), so the TRSMs read garbage and the
+  factorization broke down at the second diagonal tile (`info` = NB + 1), on
+  CPUs and GPUs. These kinds now stop at start-up with an error that points
+  to kind 9, the kind with FP32 diagonal tiles. Runs with
+  `--band_dense_dp` ≥ 1 are unchanged. CTest cases
+  `potrf_fp32_diag_refused_kind{5,8,10}`.
+
+### Run-time precision decisions (kind 10): pool of FP64 promotion buffers
+
+- With `--adaptive_decision_runtime 1`, `--adaptive_memory 1` and GPUs, a
+  GEMM that promotes a tile stored in FP32 to FP64 needs an FP64-sized pinned
+  host buffer. It took one from `cudaMallocHost`/`hipHostMalloc` during the
+  factorization, milliseconds each on the thread that drives the GPU. The
+  buffers now come from a pool: the FP64 buffers that the conversion to FP32
+  (`convert_d2s`) would free, topped up before the GPU warmup if needed;
+  the unused ones are freed after the factorization. A promotion that finds
+  the pool empty allocates as before.
+- `--promotion_pool`: -1 (default) keeps as many buffers as the host memory
+  saved by the tiles stored in FP32, so the peak of the process, at the
+  matrix generation, does not grow, but the host memory no longer drops
+  during the factorization; 0 turns the pool off (the previous behaviour);
+  n > 0 keeps n buffers per process.
+- With `--verbose`, a `promotion_pool:` line gives the buffers held, the
+  promotions, and how many took a pool buffer; the initial parameter print
+  has a `promotion_pool=` field. CTest case `gpu_runtime_promotion_pool`.
+
+### Energy of the factorization
+
+- With `--energy`, every Cholesky prints the energy it used: GPUs (NVML,
+  opened at run time) and CPU packages and DRAM (RAPL through the perf
+  `power` PMU), read at its start and end by one process per node and summed
+  over the nodes, in a `[****] ENERGY(J)` line next to its time.
+- The `R-LO` line has three more columns before the `--gemm_sp` name: the
+  GPU, CPU package and DRAM energy in joules, -1 when not measured.
+- The CPU package and DRAM values are given only when every node read them;
+  the total needs the CPU packages and, in a GPU run, the GPUs.
+- The reading is off by default (no counter opened, no communication
+  added); `--energy` turns it on, `HICMA_ENERGY=1` in the environment sets
+  the same default, and `--energy 0` overrides it. See TESTS.md, "Energy of
+  the factorization".
+- New CTest and `test_CI.sh` cases `energy_rlo_np2` (`--energy 1`),
+  `energy_off_np2` (default) and `energy_env_on_np2` (`HICMA_ENERGY=1`)
+  check the layout of the energy columns, that they are -1 by default, and
+  that `HICMA_ENERGY=1` turns the reading on.
+
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
 - The GPU GEMMs of kind 10 take the `{norm, precision}` records of their
@@ -29,6 +78,23 @@
   letting MPI abort at the first transfer from GPU memory.
 - New CTest and `test_CI.sh` cases `gpu_runtime_2gpu` (one rank, two GPUs)
   and `gpu_runtime_np2` (two ranks), in verify mode.
+
+### Run-time precision decisions (kind 10): FP16 operands scaled on CUDA
+
+- The FP16 GEMMs of the run-time decision scale their operands on CUDA as
+  they already did on HIP: each operand is multiplied by the power of two
+  that maps its Frobenius norm into (2^13, 2^14] before the conversion to
+  FP16, and the GEMM's alpha divides the two factors out (exact). The
+  decision gives FP16 to GEMMs whose operands are small, and many of their
+  entries were FP16 subnormals. NVIDIA tensor cores keep subnormals, but with
+  fewer significant bits, so for an operand with a Frobenius norm below
+  NB/16384 the conversion error could exceed what the rule charges. At
+  N = 40960, NB = 1024, `--fixedacc 1e-8` on an H100,
+  `||LL^T-A||_F/||A||_F` went from 4.6e-8 to 8.1e-9 for D2
+  (`--kind_of_problem 2`) and from 9.4e-8 to 2.6e-9 for D8. Results of
+  kind 10 on CUDA change; a few GEMMs take another precision (D2: 12 of
+  1689 FP16 GEMMs became FP8). No change in factorization time was
+  measured on the H100. There is no option to turn it off.
 
 ### Block-scaled formats and FP32 emulation on Blackwell (`--mx_format`, `--gemm_sp bf16x9`)
 

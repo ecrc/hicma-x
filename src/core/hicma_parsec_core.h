@@ -83,6 +83,40 @@ void hicma_parsec_host_tile_free(void *ptr, int gpus);
  */
 void hicma_parsec_host_deferred_free_flush(void);
 
+/**
+ * @brief Give the pool of FP64 promotion buffers (--promotion_pool) a host
+ *        tile buffer of bytes that convert_d2s replaces by one of new_bytes,
+ *        instead of freeing it. The pool keeps it only while it holds less
+ *        than the host memory these replacements saved so far, or when the
+ *        offers still to come could no longer reach an explicit size.
+ * @return 1 if the pool kept it (the caller must not free it), 0 otherwise
+ */
+int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
+                                      size_t bytes, size_t new_bytes);
+
+/**
+ * @brief Tell the pool how many FP64 host buffers convert_d2s will offer this
+ *        process, before its tasks run (an explicit --promotion_pool size
+ *        keeps every buffer once the rest is just enough to reach it).
+ */
+void hicma_parsec_promotion_pool_expect(size_t offers);
+
+/**
+ * @brief Allocate the FP64-sized host buffers that the FP64 promotions of the
+ *        run-time decisions take before allocating their own (--promotion_pool),
+ *        beyond those convert_d2s gave; a no-op unless --adaptive_decision_runtime
+ *        and --adaptive_memory run with GPUs. Called by the pre-analysis after
+ *        convert_d2s and before the GPU warmup: an idle GPU between the warmup
+ *        and the factorization timer makes the factorization slower.
+ */
+void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params);
+
+/**
+ * @brief Free the buffers of the pool that no promotion took, and print its
+ *        counts with --verbose. Called after the factorization timer stops.
+ */
+void hicma_parsec_promotion_pool_drain(hicma_parsec_params_t *params);
+
 /* ============================================================================
  * Utility and debugging functions
  * ============================================================================ */

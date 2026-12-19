@@ -165,8 +165,33 @@ hicma_add_test(tensor_gemm_invalid     1 ${P} ${COMMON} --tensor_gemm 0x18)
 if(TEST tensor_gemm_invalid)
     set_tests_properties(tensor_gemm_invalid PROPERTIES PASS_REGULAR_EXPRESSION "give exactly one FP16 GEMM variant")
 endif()
+# FP32 diagonal tiles (--band_dense_dp 0) are refused at start-up in kinds 5, 8
+# and 10 (their factorization broke down at the second diagonal tile)
+foreach(kind 5 8 10)
+    hicma_add_test(potrf_fp32_diag_refused_kind${kind} 1 ${P} ${COMMON} --kind_of_cholesky ${kind} --band_dense_dp 0)
+    if(TEST potrf_fp32_diag_refused_kind${kind})
+        set_tests_properties(potrf_fp32_diag_refused_kind${kind} PROPERTIES
+            PASS_REGULAR_EXPRESSION "--band_dense_dp 0 is not supported with --kind_of_cholesky ${kind},")
+    endif()
+endforeach()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
+# The energy columns of the R-LO line (hicma_parsec_energy.c): three numbers
+# before the --gemm_sp and --mx_format names, -1 each by default (the readout
+# is off). The readings depend on the machine, so only the layout is checked.
+# HICMA_ENERGY=1 turns the readout on: with --verbose 1 it says which counters
+# it reads.
+hicma_add_test(energy_rlo_np2          2 ${P} ${COMMON} --energy 1)
+hicma_add_test(energy_off_np2          2 ${P} ${COMMON})
+hicma_add_test(energy_env_on_np2       2 ${P} ${COMMON} --verbose 1)
+if(TEST energy_rlo_np2)
+    set_tests_properties(energy_rlo_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_off_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_env_on_np2 PROPERTIES ENVIRONMENT "HICMA_ENERGY=1"
+        PASS_REGULAR_EXPRESSION "Energy CPU package \\(RAPL\\): ")
+endif()
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)
@@ -201,6 +226,19 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_fp8_sp_nb512      1 ${P} --kind_of_problem 2 --N 4096 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
     hicma_add_test(gpu_runtime_decision  1 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
+    # Without --check, which keeps every host tile FP64-sized: the tiles the
+    # static decisions store in FP32 get FP32-sized host buffers, and the GEMMs
+    # that promote them to FP64 (19 here) take FP64-sized ones from the pool,
+    # two here, so that the later promotions allocate their own. The pass
+    # regex replaces the exit-code check: it needs the pool to have given a
+    # buffer and the factorization to have succeeded (the driver's last line).
+    # A run that dies on a signal in the teardown (a buffer freed twice) fails
+    # whatever its output.
+    hicma_add_test(gpu_runtime_promotion_pool 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8
+                   --adaptive_decision 1 --adaptive_decision_runtime 1 --adaptive_memory 1 --promotion_pool 2 --verbose 1)
+    if(TEST gpu_runtime_promotion_pool)
+        set_tests_properties(gpu_runtime_promotion_pool PROPERTIES PASS_REGULAR_EXPRESSION "from_pool= [1-9].*testing completed successfully")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

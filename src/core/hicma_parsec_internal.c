@@ -376,6 +376,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
         {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
+        {"promotion_pool", "With --adaptive_decision_runtime 1, --adaptive_memory 1 and GPUs: FP64-sized pinned host buffers ready before the factorization for the tiles stored in FP32 that a GEMM promotes to FP64, instead of one allocation per promotion during it (milliseconds each, on the thread that drives the GPU): the FP64 buffers that the conversion to FP32 would free, topped up by allocations if they are not enough; the unused ones are freed after the factorization. -1 (default): as many as the host memory saved by the process's tiles stored in FP32 (half of these tiles), so the process peak, at the matrix generation, does not grow; 0: off; > 0: that many per process (at most one per tile stored in FP32); each one beyond the auto size raises the peak by one FP64 tile", 0, &params->promotion_pool},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
         {"mx_format", "Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: none (default, FP8 E4M3 scaled per tile), mxfp8 (OCP MX: blocks of 32 with a power-of-two scale) or nvfp4 (E2M1 in blocks of 16 with an FP8 scale, and a scale per tile). Needs compute capability 10.0 and CUDA 12.9 or newer", 2, &params->mx_format_name},
@@ -398,6 +399,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10", 0, &params->enable_stochastic_rounding},
         {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
+        {"energy", "Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1); default: off, or on with HICMA_ENERGY=1 in the environment. Rank 0's value is used everywhere", 3, &params->energy_enabled},
         
         // Kernel parameters
         {"time_slots", "Time slots in kernels", 0, &params->time_slots},
@@ -827,6 +829,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->fp_env_saved = 0;
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
+    params->promotion_pool = -1;            // FP64 promotion buffers allocated before the factorization: -1 auto, 0 off
     params->arena_pinned_memory = -1;        // Pinned arena buffers: -1 automatic (hicma_parsec_setup_parsec)
     params->lookahead = -1;                 // Lookahead depth (auto-tuned based on band_size_dense)
     params->trmm_window = -1;               // TRMM soft A-panel lookahead (-1 = topology-aware automatic value)
@@ -881,6 +884,10 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->enable_stochastic_rounding = 0; // Disable stochastic rounding by default
     params->nruns = 1;                      // Number of execution runs (for performance measurement) 
     params->accumulation_fp32 = 0;          // False
+    {   /* Energy counters (hicma_parsec_energy.c): off unless HICMA_ENERGY=1; --energy overrides */
+        const char *energy_env = getenv("HICMA_ENERGY");
+        params->energy_enabled = (NULL != energy_env && 0 == strcmp(energy_env, "1"));
+    }
 
     /* ===========================================
      * Kernel-specific parameters
@@ -1964,7 +1971,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
         printf("nodes=%d P=%d Q=%d cores=%d nb_gpus= %d gpu_type= %d verbose= %d\n", params->nodes, params->P, params->Q, params->cores, params->gpus, params->gpu_type, params->verbose);
         printf("kind_of_problem=%d %s\n", params->kind_of_problem, str_problem[params->kind_of_problem]);
         printf("fixedacc=%.1e add_diag=%g fixed_rk=%d wave_k=%g\n", params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
-        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory);
+        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d promotion_pool= %d arena_pinned_memory= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->promotion_pool, params->arena_pinned_memory);
         printf("band_size_dist= %d band_size_dense_dp:%d band_size_dense_sp:%d band_size_dense_hp: %d band_size_dense: %d band_size_low_rank_dp:%d NT= %d band_p= %d\n", params->band_size_dist, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_dense_hp, params->band_size_dense, params->band_size_low_rank_dp, params->NT, params->band_p);
         printf("band_size_auto_tuning_termination= %lf band_size_dense_gpu_memory_max= %d exe_file_path= %s\n", params->band_size_auto_tuning_termination, params->band_size_dense_gpu_memory_max, params->exe_file_path);
         printf("max_rank=%d gen=%d comp=%d\n", params->maxrank, params->genmaxrank, params->compmaxrank);
@@ -2034,6 +2041,8 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lu %lu %lu %lu %lu %lu %lu ", params->nb_gemms[DENSE_DP*params->counter_stride], params->nb_gemms[DENSE_SP*params->counter_stride], params->nb_gemms[DENSE_HP*params->counter_stride], params->nb_gemms[LOW_RANK_DP*params->counter_stride], params->nb_gemms[LOW_RANK_SP*params->counter_stride], params->nb_gemms[DENSE_FP8*params->counter_stride], params->nb_datatype_conversions[0]);
         printf("%d ", params->arena_pinned_memory);
         printf("%d ", params->accumulation_fp32);
+        printf("%.1f %.1f %.1f ", params->energy_joules[HICMA_ENERGY_GPU], params->energy_joules[HICMA_ENERGY_PKG],
+               params->energy_joules[HICMA_ENERGY_DRAM]);
         printf("%s %s ", hicma_gemm_sp_names[params->gemm_sp], hicma_mx_formats[params->mx_format].name);
         printf("GITHASH:%s ", HICMA_PARSEC_REVISION);
         printf("\"");
@@ -2351,6 +2360,14 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
      * Basic parameter validation
      * =========================================== */
 
+    if( params->promotion_pool < -1 ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--promotion_pool %d: -1 (auto), 0 (off) or a number of buffers\n" RESET,
+                    params->promotion_pool);
+        }
+        exit(1);
+    }
+
     // If adaptive decision during runtime
     if( params->adaptive_decision_runtime != 0 ) {
         /* The runtime-decision GPU GEMM converts/copies operands with C's edge
@@ -2624,6 +2641,25 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         fprintf(stderr, YEL "Every tile is dense (dense band of %d tiles): pass --band_dense 1 or --auto_band 1 "
                 "for low-rank tiles\n" RESET, params->NT);
     }
+
+#if !GENOMICS
+    /* Kinds 5, 8 and 10 factorize an FP32 diagonal tile in FP32, but their
+     * potrf_dpotrf_send converts the factor from FP64 to FP32 for the TRSMs
+     * whenever decisions_send[k,k] != DENSE_DP, reading the FP32 factor as
+     * FP64: the factorization broke down (info = NB+1). Kind 9 has FP32
+     * diagonal tiles. (GENOMICS sets band_size_dense_dp = 0 itself.) */
+    if( params->band_size_dense_dp < 1
+        && (DENSE_MP_GPU == params->kind_of_cholesky
+            || DENSE_MP_GPU_FP8 == params->kind_of_cholesky
+            || DENSE_MP_GPU_FP8_ADAPTIVE == params->kind_of_cholesky) ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "ERROR: --band_dense_dp %d is not supported with --kind_of_cholesky %d, "
+                    "whose diagonal tiles must be FP64: use --kind_of_cholesky 9 for FP32 diagonal tiles\n" RESET,
+                    params->band_size_dense_dp, params->kind_of_cholesky);
+        }
+        exit(1);
+    }
+#endif
 
     /* Check band_size_* */
     assert( params->band_size_dense >= 1 );
