@@ -286,6 +286,15 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
             set_tests_properties(gpu_tlr_dp_band2_np2 PROPERTIES
                 ENVIRONMENT "PARSEC_MCA_device_cuda_memory_use=40")
         endif()
+        # The same with the old mpi_gpu_aware set to 2, HiCMA-X's default before
+        # PaRSEC removed it: PaRSEC ignores the value, so it must not count as
+        # a user choice that switches the rule above off (the run stopped at
+        # k = 0 with receives in GPU memory).
+        hicma_add_test(gpu_tlr_dp_band2_np2_legacy 2 ${P} ${G} --kind_of_cholesky 2 --band_dense 2 --maxrank 512)
+        if(TEST gpu_tlr_dp_band2_np2_legacy)
+            set_tests_properties(gpu_tlr_dp_band2_np2_legacy PROPERTIES
+                ENVIRONMENT "PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_mpi_gpu_aware=2")
+        endif()
         # kinds 3 and 4 with a half-precision band (GPU only), and kind 3 with
         # the conversion done by the sender; residuals 8.5e-7 (HP band) and 5e-8
         hicma_add_test(gpu_band_dp_sp_hp     1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5)

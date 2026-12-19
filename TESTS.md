@@ -75,6 +75,10 @@ memory).
 low-rank tiles run on the CPU, so the transfers stay in host memory. With
 receives in GPU memory it stopped at k = 0, when the threads of a rank were
 not bound to one core (`MPIEXEC_PREFLAGS=--bind-to;none`, or `test_CI.sh`).
+`gpu_tlr_dp_band2_np2_legacy` runs it with `PARSEC_MCA_mpi_gpu_aware=2`, the
+default of HiCMA-X before PaRSEC removed the parameter: PaRSEC ignores the
+value, and HiCMA-X must not take it as a user choice that keeps receives in
+GPU memory.
 
 The stand-alone script runs the same cases plus the data-dependent ones:
 

@@ -24,6 +24,8 @@
   keep every transfer in host memory otherwise: low-rank tiles run on the
   CPU, and with receives in GPU memory two ranks with `--band_dense 2`
   stopped at k = 0. New CTest and `test_CI.sh` case `gpu_tlr_dp_band2_np2`.
+  A `PARSEC_MCA_mpi_gpu_aware` other than 0, which PaRSEC now ignores, does
+  not switch this rule off (case `gpu_tlr_dp_band2_np2_legacy`).
 
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 

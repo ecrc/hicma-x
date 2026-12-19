@@ -209,6 +209,9 @@ if [ "$GPUS" -gt 0 ]; then
     # two ranks with low-rank tiles: remote transfers stay in host memory
     PARSEC_MCA_device_cuda_memory_use=40 \
     run gpu_tlr_dp_band2_np2    2 $P $G --kind_of_cholesky 2 --band_dense 2 --maxrank 512
+    # the same with the old mpi_gpu_aware=2, which PaRSEC ignores: the rule still applies
+    PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_mpi_gpu_aware=2 \
+    run gpu_tlr_dp_band2_np2_legacy 2 $P $G --kind_of_cholesky 2 --band_dense 2 --maxrank 512
     run gpu_band_dp_sp_hp       1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5
     run gpu_band_dp_sp_hp_sender 1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-5
     run gpu_band_sp_hp          1 $P $G --kind_of_cholesky 4 --band_dense_sp 4 --check_tol 1e-5

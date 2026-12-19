@@ -1251,14 +1251,20 @@ static void hicma_parsec_fp_env_restore(hicma_parsec_params_t *params)
  * --auto_band chooses it after parsec_init, hence the call from here.
  *
  * A user setting of runtime_comm_use_device_types or of the older
- * mpi_gpu_aware (0 still means ^gpu; PaRSEC ignores other values) is kept,
- * unless it asks for GPU memory from an MPI library that does not read it. */
+ * mpi_gpu_aware=0 (which still means ^gpu) is kept, unless it asks for GPU
+ * memory from an MPI library that does not read it. PaRSEC ignores every other
+ * value of mpi_gpu_aware, so such a value is no choice and the rule applies:
+ * taken as one, the old default mpi_gpu_aware=2 left low-rank runs with
+ * receives in GPU memory, and they stopped at k = 0. */
 static void hicma_parsec_comm_device_types(const hicma_parsec_params_t *params)
 {
     const char *user_types = getenv("PARSEC_MCA_runtime_comm_use_device_types");
     const char *user_legacy = getenv("PARSEC_MCA_mpi_gpu_aware");
+    /* PaRSEC reads the old parameter with strtol and honors only 0 */
+    if( NULL != user_legacy && 0 != strtol(user_legacy, NULL, 0) )
+        user_legacy = NULL;
     const int user_host_only = (NULL != user_types && 0 == strcmp(user_types, "^gpu"))
-                               || (NULL == user_types && NULL != user_legacy && 0 == strcmp(user_legacy, "0"));
+                               || (NULL == user_types && NULL != user_legacy);
     const int all_dense = params->band_size_dense >= params->NT && !params->auto_band;
 
     /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1 and its
@@ -1282,9 +1288,8 @@ static void hicma_parsec_comm_device_types(const hicma_parsec_params_t *params)
         if( !reads_gpu && !user_host_only ) {
             /* The CTest case gpu_runtime_np2_gpurecv is skipped on this message */
             if( 0 == params->rank )
-                fprintf(stderr, YEL "PARSEC_MCA_%s=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using ^gpu\n" RESET,
-                        NULL != user_types ? "runtime_comm_use_device_types" : "mpi_gpu_aware",
-                        NULL != user_types ? user_types : user_legacy);
+                fprintf(stderr, YEL "PARSEC_MCA_runtime_comm_use_device_types=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using ^gpu\n" RESET,
+                        user_types);
             parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
         }
         return;
