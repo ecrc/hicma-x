@@ -350,8 +350,9 @@ void hicma_parsec_energy_stop(hicma_parsec_params_t *params, double joules[HICMA
         }
     }
 
-    double gsum[HICMA_ENERGY_NB];
-    int gfails[HICMA_ENERGY_NB], goks[HICMA_ENERGY_NB];
+    /* Only rank 0 receives the reductions */
+    double gsum[HICMA_ENERGY_NB] = { 0.0, 0.0, 0.0 };
+    int gfails[HICMA_ENERGY_NB] = { 0, 0, 0 }, goks[HICMA_ENERGY_NB] = { 0, 0, 0 };
     MPI_Reduce(sum, gsum, HICMA_ENERGY_NB, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
     MPI_Reduce(fails, gfails, HICMA_ENERGY_NB, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
     MPI_Reduce(oks, goks, HICMA_ENERGY_NB, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
