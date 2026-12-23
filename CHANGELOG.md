@@ -33,9 +33,11 @@
 - By default these runs now set `--adaptive_memory` to 0, as the CPU runs
   already did, and say so at start-up: the lower triangle stays in one
   pinned block, with no allocation per tile in the generation, the
-  conversion to FP32 or the factorization. The peak of the process, at the
-  matrix generation where every tile is FP64, is the same; the host memory
-  no longer drops after the conversion.
+  conversion to FP32 or the factorization. The peak of the process is the
+  same as before; the host memory no longer drops after the conversion. One
+  process peaks at the matrix generation, where every tile is FP64. Several
+  processes peak in the factorization, where received tiles are added:
+  there `--promotion_pool 0` lowers the peak.
 - `--promotion_pool` n >= 0 keeps `--adaptive_memory 1`, with n FP64-sized
   buffers per process for the promotions: those that the conversion to FP32
   (`convert_d2s`) would free, topped up before the GPU warmup if needed; the
