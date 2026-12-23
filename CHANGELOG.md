@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Hang of multi-rank runs over Open MPI's `uct` BTL
+
+- On InfiniBand nodes where Open MPI 5 does not use UCX (for example because
+  `UCX_NET_DEVICES` names a device the node does not have), it falls back to
+  its `uct` BTL, which can hang when several threads send at once, as PaRSEC's
+  worker threads do. Two-rank runs then stopped for good in about one of four
+  starts, both ranks in `MPI_Send`. An MPI program without PaRSEC hangs the
+  same way with Open MPI 5.0.5. HiCMA-X now sets `OMPI_MCA_btl=^uct` when it
+  initializes MPI; `OMPI_MCA_btl` or `mpirun --mca btl` still win.
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10

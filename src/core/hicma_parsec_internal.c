@@ -724,6 +724,14 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
                 }
             }
 #endif
+#if defined(OMPI_MAJOR_VERSION) && OMPI_MAJOR_VERSION == 5
+            /* Open MPI's uct BTL, used on InfiniBand nodes when the UCX PML is
+             * not (UCX_NET_DEVICES names a device the node does not have, for
+             * example), can hang when several threads send at once, as PaRSEC's
+             * workers do: both ranks wait in MPI_Send forever. Seen with 5.0.5,
+             * also without PaRSEC. Leave it out, unless the user chose the BTLs. */
+            setenv("OMPI_MCA_btl", "^uct", 0);
+#endif
             MPI_Init_thread(_argc, _argv, MPI_THREAD_MULTIPLE, &provided);
             params->mpi_initialized_by_hicma = 1;
         } else {
