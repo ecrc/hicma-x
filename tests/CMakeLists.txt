@@ -225,7 +225,13 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     # workspace than cusolverDnDpotrf on a V100 (every POTRF failed with info = 1)
     hicma_add_test(gpu_fp8_sp_nb512      1 ${P} --kind_of_problem 2 --N 4096 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
     hicma_add_test(gpu_runtime_decision  1 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
-    hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
+    hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --promotion_pool 0 --check_tol 1e-7)
+    # --adaptive_memory 1 is turned off by default in these runs. The pass regex
+    # replaces the exit-code check: it needs that message and a passed --check.
+    hicma_add_test(gpu_runtime_admem_default 1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
+    if(TEST gpu_runtime_admem_default)
+        set_tests_properties(gpu_runtime_admem_default PROPERTIES PASS_REGULAR_EXPRESSION "setting adaptive_memory= 0.*Check passed")
+    endif()
     # Without --check, which keeps every host tile FP64-sized: the tiles the
     # static decisions store in FP32 get FP32-sized host buffers, and the GEMMs
     # that promote them to FP64 (19 here) take FP64-sized ones from the pool,

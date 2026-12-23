@@ -376,7 +376,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
         {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
-        {"promotion_pool", "With --adaptive_decision_runtime 1, --adaptive_memory 1 and GPUs: FP64-sized pinned host buffers ready before the factorization for the tiles stored in FP32 that a GEMM promotes to FP64, instead of one allocation per promotion during it (milliseconds each, on the thread that drives the GPU): the FP64 buffers that the conversion to FP32 would free, topped up by allocations if they are not enough; the unused ones are freed after the factorization. -1 (default): as many as the host memory saved by the process's tiles stored in FP32 (half of these tiles), so the process peak, at the matrix generation, does not grow; 0: off; > 0: that many per process (at most one per tile stored in FP32); each one beyond the auto size raises the peak by one FP64 tile", 0, &params->promotion_pool},
+        {"promotion_pool", "With --adaptive_decision_runtime 1, --adaptive_memory 1 and GPUs: -1 (default): sets --adaptive_memory 0, which needs no more host memory and no allocation per tile. >= 0: this many FP64-sized pinned host buffers per process (at most one per tile stored in FP32) ready before the factorization for the tiles stored in FP32 that a GEMM promotes to FP64, instead of one allocation per promotion during it (milliseconds each, on the thread that drives the GPU): the FP64 buffers that the conversion to FP32 would free, topped up by allocations if they are not enough; the unused ones are freed after the factorization, and each one beyond half of the tiles stored in FP32 raises the process peak by one FP64 tile", 0, &params->promotion_pool},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
         {"mx_format", "Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: none (default, FP8 E4M3 scaled per tile), mxfp8 (OCP MX: blocks of 32 with a power-of-two scale) or nvfp4 (E2M1 in blocks of 16 with an FP8 scale, and a scale per tile). Needs compute capability 10.0 and CUDA 12.9 or newer", 2, &params->mx_format_name},
@@ -829,7 +829,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->fp_env_saved = 0;
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
-    params->promotion_pool = -1;            // FP64 promotion buffers allocated before the factorization: -1 auto, 0 off
+    params->promotion_pool = -1;            // FP64 promotion buffers allocated before the factorization: -1 none, adaptive_memory= 0 instead
     params->arena_pinned_memory = -1;        // Pinned arena buffers: -1 automatic (hicma_parsec_setup_parsec)
     params->lookahead = -1;                 // Lookahead depth (auto-tuned based on band_size_dense)
     params->trmm_window = -1;               // TRMM soft A-panel lookahead (-1 = topology-aware automatic value)
@@ -1644,6 +1644,18 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
         }
         params->adaptive_memory = 0;
     }
+    /* On GPUs the FP64-sized buffers kept for the promotions would take all the
+     * host memory that FP32-sized tiles save, at the cost of allocating and
+     * freeing pinned tiles one by one (milliseconds each), some during the
+     * factorization: use the single block of adaptive_memory= 0, which is no
+     * larger, unless --promotion_pool asks for FP32-sized tiles. */
+    if( params->adaptive_decision_runtime && params->adaptive_memory && params->promotion_pool < 0 ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "adaptive_decision_runtime needs as much host memory with adaptive_memory: "
+                    "setting adaptive_memory= 0 (--promotion_pool 0 or more keeps it)\n" RESET);
+        }
+        params->adaptive_memory = 0;
+    }
 
     params->gpu_cols = hicma_parsec_process_grid_calculation( params->gpus );
     params->gpu_rows = params->gpus / params->gpu_cols;
@@ -2362,7 +2374,7 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
 
     if( params->promotion_pool < -1 ) {
         if( 0 == params->rank ) {
-            fprintf(stderr, RED "--promotion_pool %d: -1 (auto), 0 (off) or a number of buffers\n" RESET,
+            fprintf(stderr, RED "--promotion_pool %d: -1 (sets --adaptive_memory 0) or a number of buffers\n" RESET,
                     params->promotion_pool);
         }
         exit(1);

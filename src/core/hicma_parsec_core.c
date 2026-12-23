@@ -887,9 +887,9 @@ static void *hicma_host_tile_alloc(size_t bytes)
  * which costs no allocation. The pool keeps one only while it holds less
  * than the host memory saved so far (every second buffer when the new ones
  * are FP32-sized), so the process holds no more than at the matrix
- * generation. An explicit size beyond what the saved memory covers keeps
- * every buffer once the offers still to come are just enough to reach it,
- * which raises the peak by one FP64 tile per buffer beyond the auto size. The
+ * generation. A size beyond what the saved memory covers keeps every buffer
+ * once the offers still to come are just enough to reach it, which raises the
+ * peak by one FP64 tile per buffer beyond what the saved memory covers. The
  * fill tops the pool up after convert_d2s, before the GPU warmup, if that was
  * still not enough, and the unused buffers are freed after the time print of
  * the factorization; a later factorization of the same pre-analysis
@@ -931,17 +931,9 @@ static int hicma_promotion_pool_reserve(size_t n)
     return 0;
 }
 
-/* Buffers the pool should hold. Each tile is promoted at most once. Auto: the
- * host memory that the smaller host buffers saved (half of these tiles when
- * FP32-sized), so the pool does not raise the process peak above the matrix
- * generation, where every tile is FP64 */
-static size_t hicma_promotion_pool_want(const hicma_parsec_params_t *params, size_t saved, size_t dp_bytes)
-{
-    return (params->promotion_pool < 0) ? saved / dp_bytes : (size_t)params->promotion_pool;
-}
-
 /* Only these runs give tiles FP32-sized host buffers (convert_d2s) and promote
- * them (the GPU runtime GEMM; a CPU GEMM in forced placement) */
+ * them (the GPU runtime GEMM; a CPU GEMM in forced placement). They have
+ * promotion_pool >= 0: by default adaptive_memory is 0 (hicma_parsec_setup_parsec) */
 static int hicma_promotion_pool_active(const hicma_parsec_params_t *params)
 {
     return params->adaptive_decision_runtime && params->adaptive_memory && params->gpus > 0;
@@ -971,7 +963,7 @@ int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
                                       size_t bytes, size_t new_bytes)
 {
     const size_t dp_bytes = (size_t)params->NB * params->NB * sizeof(double);
-    size_t want;
+    const size_t want = (size_t)params->promotion_pool;
     int kept = 0;
 
     if( NULL == ptr || 0 == params->promotion_pool || !hicma_promotion_pool_active(params)
@@ -983,9 +975,8 @@ int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
     if( hicma_promotion_pool.offers_left > 0 ) {
         hicma_promotion_pool.offers_left--;
     }
-    want = hicma_promotion_pool_want(params, hicma_promotion_pool.saved, dp_bytes);
     /* Paced: no more than the memory saved so far, unless the offers still
-     * to come could no longer reach an explicit size */
+     * to come could no longer reach the size */
     if( hicma_promotion_pool.count < want
             && (hicma_promotion_pool.count < hicma_promotion_pool.saved / dp_bytes
                 || hicma_promotion_pool.count + hicma_promotion_pool.offers_left < want)
@@ -1002,7 +993,7 @@ int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
 void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params)
 {
     const size_t dp_bytes = (size_t)params->NB * params->NB * sizeof(double);
-    size_t fp32_tiles = 0, saved = 0, want = 0;
+    size_t fp32_tiles = 0, want = 0;
     struct timeval t0, t1;
 
     hicma_promotion_pool.filled = 0;
@@ -1014,13 +1005,12 @@ void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params)
     for( size_t i = 0; i < (size_t)params->MT * params->NT; i++ ) {
         if( 0 != params->tile_host_bytes[i] && params->tile_host_bytes[i] < dp_bytes ) {
             fp32_tiles++;
-            saved += dp_bytes - params->tile_host_bytes[i];
         }
     }
     hicma_promotion_pool.fp32_tiles = fp32_tiles;
-    want = hicma_promotion_pool_want(params, saved, dp_bytes);
+    want = (size_t)params->promotion_pool;
     if( want > fp32_tiles ) {
-        want = fp32_tiles;
+        want = fp32_tiles;  /* each tile is promoted at most once */
     }
     /* The buffers convert_d2s gave are usually all of them */
     if( want <= hicma_promotion_pool.count || 0 != hicma_promotion_pool_reserve(want) ) {

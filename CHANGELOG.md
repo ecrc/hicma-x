@@ -18,19 +18,23 @@
 - With `--adaptive_decision_runtime 1`, `--adaptive_memory 1` and GPUs, a
   GEMM that promotes a tile stored in FP32 to FP64 needs an FP64-sized pinned
   host buffer. It took one from `cudaMallocHost`/`hipHostMalloc` during the
-  factorization, milliseconds each on the thread that drives the GPU. The
-  buffers now come from a pool: the FP64 buffers that the conversion to FP32
-  (`convert_d2s`) would free, topped up before the GPU warmup if needed;
-  the unused ones are freed after the factorization. A promotion that finds
-  the pool empty allocates as before.
-- `--promotion_pool`: -1 (default) keeps as many buffers as the host memory
-  saved by the tiles stored in FP32, so the peak of the process, at the
-  matrix generation, does not grow, but the host memory no longer drops
-  during the factorization; 0 turns the pool off (the previous behaviour);
-  n > 0 keeps n buffers per process.
+  factorization, milliseconds each on the thread that drives the GPU, and
+  freed the FP32 buffer it replaced before the timer stopped.
+- By default these runs now set `--adaptive_memory` to 0, as the CPU runs
+  already did, and say so at start-up: the lower triangle stays in one
+  pinned block, with no allocation per tile in the generation, the
+  conversion to FP32 or the factorization. The peak of the process, at the
+  matrix generation where every tile is FP64, is the same; the host memory
+  no longer drops after the conversion.
+- `--promotion_pool` n >= 0 keeps `--adaptive_memory 1`, with n FP64-sized
+  buffers per process for the promotions: those that the conversion to FP32
+  (`convert_d2s`) would free, topped up before the GPU warmup if needed; the
+  unused ones are freed after the factorization. A promotion that finds none
+  left allocates its own; 0 is the previous behaviour.
 - With `--verbose`, a `promotion_pool:` line gives the buffers held, the
   promotions, and how many took a pool buffer; the initial parameter print
-  has a `promotion_pool=` field. CTest case `gpu_runtime_promotion_pool`.
+  has a `promotion_pool=` field. CTest cases `gpu_runtime_promotion_pool`
+  and `gpu_runtime_admem_default`.
 
 ### Energy of the factorization
 
