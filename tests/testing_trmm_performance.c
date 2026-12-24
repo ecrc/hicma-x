@@ -90,18 +90,15 @@ int main(int argc, char **argv)
     parsec_data_collection_set_key((parsec_data_collection_t *)&dcC, "dcC");
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* Pin A and C once. Otherwise PaRSEC registers and unregisters both
-     * matrices with every taskpool, inside every timed TRMM. */
+    /* Pin A and C once, before the timed TRMMs */
     const size_t A_size = (size_t)dcA.super.nb_local_tiles * (size_t)dcA.super.bsiz *
                           (size_t)parsec_datadist_getsizeoftype(dcA.super.mtype);
     const size_t C_size = (size_t)dcC.super.nb_local_tiles * (size_t)dcC.super.bsiz *
                           (size_t)parsec_datadist_getsizeoftype(dcC.super.mtype);
     const int host_registered = (gpus > 0);
     if (host_registered) {
-        dcA.super.super.register_memory = NULL;
-        dcA.super.super.unregister_memory = NULL;
-        dcC.super.super.register_memory = NULL;
-        dcC.super.super.unregister_memory = NULL;
+        hicma_parsec_no_host_registration(&dcA.super.super);
+        hicma_parsec_no_host_registration(&dcC.super.super);
         if (cudaSuccess != cudaHostRegister(dcA.mat, A_size, cudaHostRegisterDefault) ||
             cudaSuccess != cudaHostRegister(dcC.mat, C_size, cudaHostRegisterDefault)) {
             fprintf(stderr, "Unable to register the host memory of A and C\n");

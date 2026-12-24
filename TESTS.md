@@ -80,6 +80,13 @@ default of HiCMA-X before PaRSEC removed the parameter: PaRSEC ignores the
 value, and HiCMA-X must not take it as a user choice that keeps receives in
 GPU memory.
 
+HiCMA-X keeps PaRSEC's completion of GPU tasks on the device's manager thread;
+`PARSEC_MCA_device_shift_completion=1` moves it to the worker threads, which gave
+wrong factors on two ranks when the GPU memory was too small for the matrix.
+In the output of a GPU run, a PaRSEC warning that the memory of a data
+collection "is not registered with device" means that a taskpool did not use
+that GPU: the matrix needs `hicma_parsec_register_host_memory`.
+
 The stand-alone script runs the same cases plus the data-dependent ones:
 
 ```bash

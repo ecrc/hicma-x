@@ -339,11 +339,40 @@ void hicma_parsec_arenas_pin_all(void)
 {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     /* Arenas constructed before this keep the malloc/free pair they were
-     * built with. The data collections are not concerned: PaRSEC registers
-     * (pins) those itself, and cannot register memory that is already pinned. */
+     * built with. The data collections are not concerned: see
+     * hicma_parsec_register_host_memory. */
     parsec_arena_data_allocate = hicma_parsec_data_allocate_pinned;
     parsec_arena_data_free = hicma_parsec_data_free_pinned;
 #endif
+}
+
+void hicma_parsec_no_host_registration(parsec_data_collection_t *dc)
+{
+    dc->memory_base = NULL;
+    dc->memory_range = NULL;
+}
+
+void hicma_parsec_register_host_memory(parsec_data_collection_t *dc)
+{
+    void *ptr = NULL;
+    size_t length = 0;
+    if( PARSEC_SUCCESS != parsec_data_collection_memory_range(dc, &ptr, &length) || 0 == length ) return;
+
+    int rc = parsec_data_collection_register_memory(dc, length, PARSEC_DEVICES_ALL);
+    if( PARSEC_SUCCESS != rc && PARSEC_ERR_EXISTS != rc ) {
+        fprintf(stderr, YEL "Pinning the %zu bytes of matrix %s failed (%d): its GPU transfers use pageable memory\n" RESET,
+                length, NULL != dc->key_base ? dc->key_base : "", rc);
+        hicma_parsec_no_host_registration(dc);
+    }
+}
+
+void hicma_parsec_unregister_host_memory(parsec_data_collection_t *dc)
+{
+    int rc = parsec_data_collection_unregister_memory(dc, PARSEC_DEVICES_ALL);
+    if( PARSEC_ERR_BUSY == rc ) {
+        fprintf(stderr, RED "The host memory of matrix %s is freed while a taskpool still uses it\n" RESET,
+                NULL != dc->key_base ? dc->key_base : "");
+    }
 }
 
 /* The CPU's FP16 GEMMs round to nearest: say so once, not on every GEMM */
@@ -620,7 +649,10 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
         return -1;
     }
 
-    if( lru_gpu_elem->super.super.obj_reference_count > 1
+    /* A copy being filled is in use whatever its readers and references say
+     * (UNDER_TRANSFER): it stays listed, as in PaRSEC's own eviction. */
+    if( PARSEC_DATA_STATUS_UNDER_TRANSFER == lru_gpu_elem->data_transfer_status
+            || lru_gpu_elem->super.super.obj_reference_count > 1
             || 0 == (lru_gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED)
             || NULL == lru_gpu_elem->device_private ) {
         parsec_list_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
@@ -640,6 +672,16 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
             return -1;
         }
         if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -HICMA_GPU_COPY_ATOMIC_SENTINEL) ) {
+            parsec_list_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+            if( NULL == *cycling ) {
+                *cycling = lru_gpu_elem;
+            }
+            parsec_atomic_unlock(&oldmaster->lock);
+            return -1;
+        }
+        /* The references were counted before the data was locked: look again. */
+        if( lru_gpu_elem->super.super.obj_reference_count > 1 ) {
+            parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, HICMA_GPU_COPY_ATOMIC_SENTINEL);
             parsec_list_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
             if( NULL == *cycling ) {
                 *cycling = lru_gpu_elem;
@@ -670,6 +712,16 @@ static int hicma_gpu_evict_one_lru_copy(parsec_device_gpu_module_t *gpu_device,
         if( release_protected_cpu_mirror ) {
             parsec_data_release_self_contained_data(oldmaster);
         }
+    } else if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -HICMA_GPU_COPY_ATOMIC_SENTINEL) ) {
+        /* A copy without data may have been claimed, after the test above, by
+         * the thread that destroyed its data, and be waiting for the manager
+         * to dispose of it: taking it here would free it twice (as PaRSEC's
+         * own eviction since ICLDisco/parsec 331ea370e). */
+        parsec_list_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+        if( NULL == *cycling ) {
+            *cycling = lru_gpu_elem;
+        }
+        return -1;
     }
 
     zone_free(gpu_device->memory, lru_gpu_elem->device_private);

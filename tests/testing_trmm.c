@@ -118,6 +118,8 @@ int main(int argc, char ** argv)
         parsec_matrix_block_cyclic, (&dcC, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
                                rank, MB, KB, LDC, K, 0, 0,
                                M, K, P, nodes/P, KP, KQ, IP, JQ));
+    hicma_parsec_register_host_memory(&dcA0.super.super);
+    hicma_parsec_register_host_memory(&dcC.super.super);
 
     /* Allocate memory for GPU workspace */
 #if (defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT))
@@ -384,6 +386,8 @@ int main(int argc, char ** argv)
     gpu_temporay_buffer_fini( &data, params.kind_of_cholesky );
 #endif
 
+    hicma_parsec_unregister_host_memory(&dcA0.super.super);
+    hicma_parsec_unregister_host_memory(&dcC.super.super);
     parsec_data_free(dcA0.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&dcA0);
     parsec_data_free(dcC.mat);
@@ -470,6 +474,8 @@ static int check_solution( parsec_context_t *parsec, int loud,
         parsec_matrix_block_cyclic, (&dcC, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
                                rank, MB, NB, LDC, N, 0, 0,
                                M, N, P, nodes/P, KP, KQ, IP, JQ));
+    hicma_parsec_register_host_memory(&dcA.super.super);
+    hicma_parsec_register_host_memory(&dcC.super.super);
 
     dplasma_dplgsy( parsec, 0., dplasmaUpperLower, (parsec_tiled_matrix_t *)&dcA, Aseed);
     dplasma_dplrnt( parsec, 0, (parsec_tiled_matrix_t *)&dcC, Cseed );
@@ -538,6 +544,8 @@ static int check_solution( parsec_context_t *parsec, int loud,
     MPI_Bcast(&info_solution, 1, MPI_INT, 0, MPI_COMM_WORLD);
 #endif
 
+    hicma_parsec_unregister_host_memory(&dcA.super.super);
+    hicma_parsec_unregister_host_memory(&dcC.super.super);
     parsec_data_free(dcA.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&dcA);
     parsec_data_free(dcC.mat);

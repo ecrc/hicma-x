@@ -4,19 +4,28 @@
 
 ### PaRSEC past ICLDisco/parsec#892
 
-- PaRSEC is ICLDisco master 8bd668a17 with the `hicma_parsec` patches, and
-  DPLASMA is ICLDisco master 0fcf0f73 with the fork's own commits (its
-  stage-in fix is upstream now, ICLDisco/dplasma#170). PaRSEC's new
-  `device_shift_completion` (completion of GPU tasks on worker threads,
-  ICLDisco/parsec#762) stays off by default. Data
-  copies are released with `PARSEC_DATA_COPY_RELEASE`, and the GPU eviction
-  of HiCMA-X holds a reference on a data across the detach of its copy and
-  drops it only after letting go of the lock of the data, which
-  `parsec_data_destruct` now waits for, and keeps listed a copy claimed by a
-  non-reader (as PaRSEC's eviction does since ICLDisco/parsec 49bd83a67).
-  After evicting the
-  GPU copy of a data without a collection, it also releases the data when
-  only its protected host mirror is left, as PaRSEC's eviction does.
+- PaRSEC is ICLDisco master 1dac47eea (after 5.0.2612) with the
+  `hicma_parsec` patches, and DPLASMA is ICLDisco master afccd9d6 with the
+  fork's own commits (its stage-in fix is upstream now, ICLDisco/dplasma#170).
+- PaRSEC now completes GPU tasks on worker threads by default
+  (`device_shift_completion`). HiCMA-X turns that off, unless
+  `PARSEC_MCA_device_shift_completion` is set: with it, two ranks that send from
+  GPU memory while the GPU evicts tiles gave wrong factors in about a third of
+  the runs of one test (every tile dense, N = 24576; ICLDisco/parsec#937).
+- PaRSEC no longer pins the memory of a matrix when a taskpool starts, and a
+  taskpool does not use a GPU at all if one of its matrices is in memory not
+  registered with it (ICLDisco/parsec#950). HiCMA-X pins its pageable
+  matrices itself (`hicma_parsec_register_host_memory`), and tells PaRSEC not
+  to ask for those it pinned already or that no GPU task moves.
+- Data copies are released with `PARSEC_DATA_COPY_RELEASE`. The GPU eviction
+  of HiCMA-X follows PaRSEC's: it holds a reference on a data across the
+  detach of its copy and drops it only after letting go of the lock of the
+  data, which `parsec_data_destruct` now waits for; it keeps listed a copy
+  claimed by a non-reader, one being filled, and one that gained a reference
+  before its data was locked; it claims a copy that lost its data before
+  freeing it, as the thread that destroyed the data may have handed it over;
+  and it releases a data without a collection when only its protected host
+  mirror is left.
 - PaRSEC replaced `mpi_gpu_aware` with `runtime_comm_use_device_types`, one
   choice for sending and receiving; HiCMA-X's default of sending from GPU
   memory and receiving in host memory no longer exists. Multi-rank GPU runs

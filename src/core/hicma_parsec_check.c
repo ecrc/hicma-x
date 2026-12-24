@@ -130,13 +130,6 @@ int starsh_generate_map(parsec_context_t *parsec, int uplo,
  * Cholesky factorization checking functions
  * ============================================================================ */
 
-/* Registration hook of a matrix whose memory is pinned already */
-static int hicma_parsec_memory_pinned_already(parsec_data_collection_t *dc, parsec_device_module_t *device)
-{
-    (void)dc; (void)device;
-    return PARSEC_SUCCESS;
-}
-
 /**
  * @brief Check Cholesky factorization correctness via ||L*L'-A||
  * 
@@ -194,7 +187,7 @@ int check_dpotrf2( parsec_context_t *parsec, int verbose,
     hicma_parsec_core_memory_allocation(&LLt.mat, (size_t)LLt.super.nb_local_tiles * (size_t)LLt.super.bsiz,
                                         "double", &LLt_bytes);
     if( NULL == LLt.mat ) {
-        LLt.mat = parsec_data_allocate(LLt_bytes);  /* pageable: PaRSEC registers it */
+        LLt.mat = parsec_data_allocate(LLt_bytes);  /* pageable: registered below */
         LLt_core = 0;
         if( NULL == LLt.mat ) {
             fprintf(stderr, "Fatal: allocating the LL^T of the check failed: %zu bytes of host memory\n",
@@ -202,12 +195,11 @@ int check_dpotrf2( parsec_context_t *parsec, int verbose,
             abort();
         }
     } else {
-        /* PaRSEC cannot register memory that is pinned already. A hook that
-         * does nothing rather than NULL: DPLASMA's LAPACK-layout wrapper calls
-         * it without checking. */
-        LLt.super.super.register_memory = hicma_parsec_memory_pinned_already;
-        LLt.super.super.unregister_memory = hicma_parsec_memory_pinned_already;
+        /* Pinned already */
+        hicma_parsec_no_host_registration(&LLt.super.super);
     }
+
+    hicma_parsec_register_host_memory(&LLt.super.super);
 
     /* Initialize LLt to zero and copy A into it */
     dplasma_dlaset( parsec, PlasmaUpperLower, 0., 0.,(parsec_tiled_matrix_t *)&LLt );
@@ -262,6 +254,7 @@ int check_dpotrf2( parsec_context_t *parsec, int verbose,
     }
 
     /* Clean up temporary matrix memory */
+    hicma_parsec_unregister_host_memory(&LLt.super.super);
     if( LLt_core ) hicma_parsec_core_memory_free(LLt.mat);
     else parsec_data_free(LLt.mat);
     LLt.mat = NULL;
@@ -413,6 +406,7 @@ int hicma_parsec_check_compression( parsec_context_t *parsec,
             (size_t)data->dcA0.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcA0.super.mtype));
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcA0, "dcA0");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcA0);
 
     /* Uncompress the approximate matrix dcA into dcA0
      * This reconstructs the full matrix from its compressed representation */

@@ -384,6 +384,7 @@ double norm_flmT = 0.0;
     // Clean up memory resources
 #if !CLIMATE_EMULATOR_READ_FROM_FILE
     // Free the flmT matrix data and descriptor since it's no longer needed
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_flmT);
     parsec_data_free(gb->desc_flmT.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_flmT);
 #endif

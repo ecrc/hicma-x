@@ -1335,6 +1335,17 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 	hicma_parsec_comm_device_types(params);
 #endif
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+	/* PaRSEC completes GPU tasks on worker threads by default since
+	 * ICLDisco/parsec aaead885e. With that, two ranks that send from GPU memory
+	 * while the GPU evicts gave wrong factors in 7 of 22 runs (N = 24576, every
+	 * tile dense, 400 memory blocks), and in none with the completion on the
+	 * device's manager thread (see ICLDisco/parsec#937). Keep the latter
+	 * unless the user chose. */
+	if( NULL == getenv("PARSEC_MCA_device_shift_completion") )
+		parsec_setenv_mca_param( "device_shift_completion", "0", &environ );
+#endif
+
 	// Initialize PaRSEC runtime with specified number of cores
 	parsec_context_t* ctx = parsec_init(params->cores,
 			&parsec_argc, &parsec_argv);
@@ -2864,14 +2875,13 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
         data->dcAd.mat = parsec_data_allocate(allocate_size);
         // Register memory in advance
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* Pin the whole matrix once for the GPU transfers; if that fails (or
-         * no GPU is used) PaRSEC keeps its own lazy per-tile registration */
+        /* Pin the whole matrix once for the GPU transfers; if that fails they
+         * use pageable memory */
         params->dcAd_host_registered = 0;
         if( params->gpus > 0 && cudaSuccess == cudaHostRegister(data->dcAd.mat, allocate_size, cudaHostRegisterDefault) ) {
-            data->dcAd.super.super.register_memory = NULL;
-            data->dcAd.super.super.unregister_memory = NULL;
             params->dcAd_host_registered = 1;
         }
+        hicma_parsec_no_host_registration(&data->dcAd.super.super);
 #endif
         
 #endif
@@ -2882,6 +2892,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
                 (size_t)data->dcAcpy.super.bsiz *
                 (size_t)parsec_datadist_getsizeoftype(data->dcAcpy.super.mtype));
         parsec_data_collection_set_key(&data->dcAcpy.super.super, "dcAcpy");
+        hicma_parsec_register_host_memory(&data->dcAcpy.super.super);
 #endif
 
         // Notify user about dense memory allocation strategy
@@ -2981,6 +2992,8 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcFake.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcFake.super.mtype));
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcFake, "dcFake");
+    /* It only places tasks on ranks: no GPU task moves it */
+    hicma_parsec_no_host_registration((parsec_data_collection_t*)&data->dcFake);
 
     /* Init two_dim_block_cyclic_band_t structure */
     if( (auto_band || band_size_dense > 1) && NOT_SPARSE == sparse && band_size_dist ) {
@@ -3001,6 +3014,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcB.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcB.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcB, "dcB");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcB);
 
     parsec_matrix_block_cyclic_init(&data->dcX, PARSEC_MATRIX_FLOAT, PARSEC_MATRIX_TILE,
             rank, NB, RHS, N, RHS, 0, 0,
@@ -3009,6 +3023,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcX.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcX.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcX, "dcX");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcX);
 
     parsec_matrix_block_cyclic_init(&data->dcP, PARSEC_MATRIX_FLOAT, PARSEC_MATRIX_TILE,
             rank, NB, RHS, N, RHS, 0, 0,
@@ -3017,6 +3032,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcP.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcP.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcP, "dcP");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcP);
 
 #endif
 
@@ -3413,12 +3429,15 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
 
 #if GENOMICS
     /* phenotype, X, prediction */
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcB);
     parsec_data_free(data->dcB.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcB);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcX);
     parsec_data_free(data->dcX.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcX);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcP);
     parsec_data_free(data->dcP.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcP);
 
@@ -3439,6 +3458,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcA1);
 
         /* dcA0 */
+        hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcA0);
         parsec_data_free(data->dcA0.mat);
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcA0);
     }
@@ -3530,6 +3550,7 @@ void hicma_parsec_memory_flush_choleksy( parsec_context_t *parsec,
         data->dcAd.mat = NULL;
 #endif
 #if PREDICTION || CHECKSOLVE
+        hicma_parsec_unregister_host_memory(&data->dcAcpy.super.super);
         parsec_data_free(data->dcAcpy.mat);
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcAcpy);
 #endif
