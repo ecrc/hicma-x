@@ -932,11 +932,13 @@ static int hicma_promotion_pool_reserve(size_t n)
 }
 
 /* Only these runs give tiles FP32-sized host buffers (convert_d2s) and promote
- * them (the GPU runtime GEMM; a CPU GEMM in forced placement). They have
- * promotion_pool >= 0: by default adaptive_memory is 0 (hicma_parsec_setup_parsec) */
+ * them (the GPU runtime GEMM; a CPU GEMM in forced placement). promotion_pool
+ * is -1 here only if an application set these fields after hicma_parsec_init,
+ * too late for the rule in hicma_parsec_setup_parsec: then there is no pool */
 static int hicma_promotion_pool_active(const hicma_parsec_params_t *params)
 {
-    return params->adaptive_decision_runtime && params->adaptive_memory && params->gpus > 0;
+    return params->adaptive_decision_runtime && params->adaptive_memory && params->gpus > 0
+        && params->promotion_pool >= 0;
 }
 
 /* An FP64-sized host buffer for a promotion: from the pool if it has one */
