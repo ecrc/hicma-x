@@ -837,7 +837,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->fp_env_saved = 0;
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
-    params->promotion_pool = -1;            // FP64 promotion buffers allocated before the factorization: -1 none, adaptive_memory= 0 instead
+    params->promotion_pool = -1;            // FP64 promotion buffers allocated before the factorization: -1 adaptive_memory= 0 instead (auto if it is too late for that), 0 off
     params->arena_pinned_memory = -1;        // Pinned arena buffers: -1 automatic (hicma_parsec_setup_parsec)
     params->lookahead = -1;                 // Lookahead depth (auto-tuned based on band_size_dense)
     params->trmm_window = -1;               // TRMM soft A-panel lookahead (-1 = topology-aware automatic value)
