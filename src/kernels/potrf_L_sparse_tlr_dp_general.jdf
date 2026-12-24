@@ -673,7 +673,7 @@ last_syrk = %{ return (num_syrk > 0) ? analysis->syrk_local[m][num_syrk-1] : -1;
  * ============================================================================ */
 
 // Read data from TRSM kernel (both dense and rank information)
-READ  A  <- C  potrf_dtrsm(m, k)               [ type_remote = UV ]
+READ  A  <- C  potrf_dtrsm(m, k)               [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ]
 READ  Ar <- Cr potrf_dtrsm(m, k)               [ type_remote = AR ]
 
 /* ============================================================================
@@ -876,11 +876,11 @@ k_next = %{ return (local_ki < num_gemm-1 && descA->super.myrank == descA->super
  * ============================================================================ */
 
 // Read data from TRSM kernels (both dense and rank information for matrix A)
-READ   A <- C  potrf_dtrsm(m, k)                                         [ type_remote = UV ] 
+READ   A <- C  potrf_dtrsm(m, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ] 
 READ  Ar <- Cr potrf_dtrsm(m, k)                                         [ type_remote = AR ]
 
 // Read data from TRSM kernels (both dense and rank information for matrix B)
-READ   B <- C  potrf_dtrsm(n, k)                                         [ type_remote = UV ]
+READ   B <- C  potrf_dtrsm(n, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ]
 READ  Br <- Cr potrf_dtrsm(n, k)                                         [ type_remote = AR ]
 
 /* ============================================================================

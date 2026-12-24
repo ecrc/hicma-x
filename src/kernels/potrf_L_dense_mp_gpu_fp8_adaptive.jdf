@@ -746,7 +746,7 @@ band_size_dense_local = params_tlr->band_size_dense
 : descA(m, k)
 
 // Parameters
-READ  C0 <- C potrf_dtrsm(m, k)                                                                       [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_mp_gpu_fp8_adaptive(params_tlr->decisions, m, k, descA->lmt)]; %} ] 
+READ  C0 <- C potrf_dtrsm(m, k)                                                                       [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_mp_gpu_fp8_adaptive(params_tlr->decisions, m, k, descA->lmt)]); %} ] 
         -> (%{ return !hicma_parsec_convert_in_trsm(params_tlr, m, k); %})? A potrf_dgemm(m, k+1..m-1, k)          [ type_remote = BYTE layout_remote = MPI_BYTE count_remote = size ] 
         -> (%{ return !hicma_parsec_convert_in_trsm(params_tlr, m, k); %})? B potrf_dgemm(m+1..descA->mt-1, m, k)  [ type_remote = BYTE layout_remote = MPI_BYTE count_remote = size ] 
 
@@ -935,7 +935,7 @@ m = k+1 .. descA->mt-1
 // in runtime mode (runtime_comm_short_limit = 0, see setup_parsec): with eager
 // data in the same activation, PaRSEC resizes the receive to payload-bytes x
 // FULL_DP elements and the allocation fails.
-READ  A <- C potrf_dtrsm(m, k)                                                   [ type_remote = FULL_DP ] 
+READ  A <- C potrf_dtrsm(m, k)                                                   [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ] 
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL    [ type_remote = AR ]
 READ  A_norm <- (params_tlr->adaptive_decision_runtime) ? C_norm potrf_dtrsm(m, k): NULL    [ type_remote = NORM ]
 
@@ -1091,14 +1091,14 @@ band_size_dense_local = params_tlr->band_size_dense
 : descA(m, n)
 
 // Parameters
-READ   A <- (params_tlr->adaptive_decision_runtime) ? C potrf_dtrsm(m, k)                               [ type_remote = FULL_DP ]
-         <- (%{ return !hicma_parsec_convert_in_trsm(params_tlr, m, k); %})? C0 potrf_dtrsm_send(m, k)  [ type_remote = FULL_DP ] 
-         <- C potrf_dtrsm_send(m, k)                                                                    [ type_remote = FULL_DP ] 
+READ   A <- (params_tlr->adaptive_decision_runtime) ? C potrf_dtrsm(m, k)                               [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ]
+         <- (%{ return !hicma_parsec_convert_in_trsm(params_tlr, m, k); %})? C0 potrf_dtrsm_send(m, k)  [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ] 
+         <- C potrf_dtrsm_send(m, k)                                                                    [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ] 
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL                [ type_remote = AR ]
 
-READ   B <- (params_tlr->adaptive_decision_runtime) ? C potrf_dtrsm(n, k)                               [ type_remote = FULL_DP ]
-         <- (%{ return !hicma_parsec_convert_in_trsm(params_tlr, n, k); %})? C0 potrf_dtrsm_send(n, k)  [ type_remote = FULL_DP ] 
-         <- C potrf_dtrsm_send(n, k)                                                                    [ type_remote = FULL_DP ] 
+READ   B <- (params_tlr->adaptive_decision_runtime) ? C potrf_dtrsm(n, k)                               [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ]
+         <- (%{ return !hicma_parsec_convert_in_trsm(params_tlr, n, k); %})? C0 potrf_dtrsm_send(n, k)  [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ] 
+         <- C potrf_dtrsm_send(n, k)                                                                    [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_mp_gpu_fp8_adaptive_FULL_DP_ADT_IDX]); %} ] 
 READ  Br <- (n-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(n, k): NULL                [ type_remote = AR ]
 
 RW    C <- (k == 0 && m-n < params_tlr->band_size_dense) ? A potrf_bind_A(m, n)              [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_mp_gpu_fp8_adaptive(params_tlr->decisions, m, n, descA->lmt)]; %} ]

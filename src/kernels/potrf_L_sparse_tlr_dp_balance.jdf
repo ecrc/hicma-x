@@ -167,7 +167,7 @@ size = 1
 : descA(m, k)
 
 /* Data dependencies and flow control */
-READ C <- C potrf_dtrsm(m, k)           [ type_remote = UV ]  /* Read computed TRSM result */
+READ C <- C potrf_dtrsm(m, k)           [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_balance_UV_ADT_IDX]); %} ]  /* Read computed TRSM result */
 READ A <- descA(m, k)                                        /* Read original matrix tile */
 
 RW Cr <- Cr potrf_dtrsm(m, k)           [ type_remote = AR ]  /* Read rank information */
@@ -525,7 +525,7 @@ last_syrk = %{ return (num_syrk > 0) ? analysis->syrk_local[m][num_syrk-1] : -1;
 : descA(m, m)
 
 //Parameters
-READ  A  <- C  potrf_dtrsm(m, k)               [ type_remote = UV ]
+READ  A  <- C  potrf_dtrsm(m, k)               [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_balance_UV_ADT_IDX]); %} ]
 READ  Ar <- Cr potrf_dtrsm(m, k)               [ type_remote = AR ]
 
 RW    T <- (local_ki == 0) ? descA(m, m)
@@ -631,10 +631,10 @@ k_next = %{ return (local_ki < num_gemm-1 && descDist->super.myrank == descDist-
 : descDist(m, n)
 
 // Parameters
-READ   A <- C  potrf_dtrsm(m, k)                                         [ type_remote = UV ] 
+READ   A <- C  potrf_dtrsm(m, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_balance_UV_ADT_IDX]); %} ] 
 READ  Ar <- Cr potrf_dtrsm(m, k)                                         [ type_remote = AR ]
 
-READ   B <- C  potrf_dtrsm(n, k)                                         [ type_remote = UV ]
+READ   B <- C  potrf_dtrsm(n, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_balance_UV_ADT_IDX]); %} ]
 READ  Br <- Cr potrf_dtrsm(n, k)                                         [ type_remote = AR ]
 
 RW     C <- (local_ki == 0 && %{ return analysis->initial_rank[n*descA->mt+m]; %} > 0) ? C potrf_dgemm_READ(m, n)   [ type_remote = UV ]

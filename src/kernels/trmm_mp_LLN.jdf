@@ -217,7 +217,7 @@ dtrmm(m, n) [ flops = inline_c %{ return FLOPS_DTRMM(side, CLEAN_MB(descB, (desc
   /* Locality */
   : descB((descB->mt-1)-m,n)
 
-  READ  A    <- A read_A(m, descB->mt-1-m)                      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, (descB->mt-1)-m, descA->lmt)]; %} ]
+  READ  A    <- A read_A(m, descB->mt-1-m)                      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, (descB->mt-1)-m, descA->lmt)]); %} ]
   RW    B    <- descB((descB->mt-1)-m,n)
              -> (m <  (descB->mt-1)) ? C dgemm(m, n, descB->mt-m-2) [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, (descB->mt-1)-m, n, descB->lmt)]; %} ]
              -> (m == (descB->mt-1)) ? descB((descB->mt-1)-m,n)
@@ -308,9 +308,9 @@ dgemm(m, n, k) [ flops = inline_c %{ return FLOPS_DGEMM(CLEAN_MB(descB, (descB->
   /* Locality */
   : descB((descB->mt-1)-m,n)
 
-  READ  A    <- A read_A(m, k)                                      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]; %} ]
-  READ  B    <- (%{ return TRMM_READS_COPY(k, n, m); %}) ? Bop read_B(n, k)      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
-             <- (%{ return !TRMM_READS_COPY(k, n, m); %}) ? B read_B(n, k)        [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
+  READ  A    <- A read_A(m, k)                                      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]); %} ]
+  READ  B    <- (%{ return TRMM_READS_COPY(k, n, m); %}) ? Bop read_B(n, k)      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
+             <- (%{ return !TRMM_READS_COPY(k, n, m); %}) ? B read_B(n, k)        [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
   /* Consume the nearest preceding B row first, releasing its overwrite
    * dependency early so different output rows can progress concurrently.
    * Keep a single writer for C; descending k changes the summation order. */

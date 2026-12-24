@@ -343,6 +343,10 @@ void hicma_parsec_arenas_pin_all(void)
      * hicma_parsec_register_host_memory. */
     parsec_arena_data_allocate = hicma_parsec_data_allocate_pinned;
     parsec_arena_data_free = hicma_parsec_data_free_pinned;
+    /* PaRSEC built the arena of the AUTO receives (--shape_auto) in
+     * parsec_init; nothing was allocated from it yet. */
+    parsec_arena_auto.data_malloc = hicma_parsec_data_allocate_pinned;
+    parsec_arena_auto.data_free = hicma_parsec_data_free_pinned;
 #endif
 }
 

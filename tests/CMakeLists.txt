@@ -195,6 +195,9 @@ endif()
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)
+# received operand tiles in buffers of the declared tile type (the default is --shape_auto 1)
+hicma_add_test(potrf_tlr_shape_off_np2 2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2 --shape_auto 0)
+hicma_add_test(potrf_runtime_shape_off_np2 2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7 --shape_auto 0)
 hicma_add_test(trmm_adaptive_np2       2 ${T} --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
 hicma_add_test(lapack_tile_convert_np2 2 $<TARGET_FILE:testing_lapack_tile>)
 hicma_add_test(matrix_sum_np2          2 $<TARGET_FILE:testing_matrix_sum>)
@@ -204,6 +207,10 @@ if(EXISTS ${HICMA_MESH})
     hicma_add_test(potrf_mesh_sparse   1 ${P} --N 10370 --NB 1037 --fixedacc 1e-4 --maxrank 50 --adddiag 0.1 --kind_of_problem 6
         --band_dense 1 --send_full_tile 0 --lookahead 1 --auto_band 0 --mesh_file ${HICMA_MESH} --numobj 1 --rbf_kernel 0
         --radius 4.63e-04 --order 2 --density -1 --sparse 1 --check 1)
+    # most tiles have rank 0: empty messages
+    hicma_add_test(potrf_mesh_rank0_np2 2 ${P} --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6
+        --band_dense 1 --mesh_file ${HICMA_MESH} --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1
+        --kind_of_cholesky 2 --check 1)
 endif()
 # GPU (one device)
 if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
@@ -247,7 +254,8 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_runtime_2gpu      1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1
                    --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_np2       2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
-    foreach(t gpu_runtime_2gpu gpu_runtime_np2)
+    hicma_add_test(gpu_runtime_shape_off_np2 2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7 --shape_auto 0)
+    foreach(t gpu_runtime_2gpu gpu_runtime_np2 gpu_runtime_shape_off_np2)
         if(TEST ${t})
             set_tests_properties(${t} PROPERTIES
                 ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40"

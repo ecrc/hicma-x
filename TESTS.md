@@ -80,6 +80,13 @@ default of HiCMA-X before PaRSEC removed the parameter: PaRSEC ignores the
 value, and HiCMA-X must not take it as a user choice that keeps receives in
 GPU memory.
 
+By default the tiles that GEMM, SYRK and TRMM tasks receive and only read go to
+buffers of the size of the message (`--shape_auto 1`).
+`potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2` and
+`gpu_runtime_shape_off_np2` run the previous receives (`--shape_auto 0`); the
+residual is the same. `potrf_mesh_rank0_np2` factorizes a matrix whose
+off-diagonal tiles mostly have rank 0, which are sent as empty messages.
+
 HiCMA-X keeps PaRSEC's completion of GPU tasks on the device's manager thread;
 `PARSEC_MCA_device_shift_completion=1` moves it to the worker threads, which gave
 wrong factors on two ranks when the GPU memory was too small for the matrix.
@@ -547,6 +554,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--operand_cache` | int | GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host) |
 | `--flush_subnormals` | int | CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected |
 | `--arena_pinned_memory` | flag | PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off. Default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing an A100 6 % slower) |
+| `--shape_auto` | int | Buffers of the tiles that GEMM, SYRK and TRMM tasks receive from other processes and only read: 1 (default) the size of the message (`[shape = AUTO]` in the JDFs), 0 the size of the declared tile type (maxrank for a low-rank tile). Results do not depend on it |
 | `--adaptive_maxrank` | int | In -D 6, adaptively set the maxrank used in Cholesky based on the generation |
 | `--kind_of_cholesky` | int | Cholesky type |
 | `--mesh_file` | string | Path to mesh file |

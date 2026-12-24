@@ -285,6 +285,28 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
 #define DENSE_HP    5  /**< Dense half precision (16-bit floating point) */
 #define DENSE_FP8   6  /**< Dense FP8 precision (8-bit floating point) */
 
+/* Shape of a tile that a task receives from another process and only reads, in
+ * the JDFs: with --shape_auto 1 a buffer of the size of the message (PaRSEC's
+ * [shape = AUTO]), otherwise one element of the arena datatype ADT, whatever the
+ * size of the message (type_remote = ADT). AUTO is not allowed on RW flows,
+ * whose tasks may need the full tile.
+ * A low-rank tile of rank 0 is sent with a count of 0. A receive of nothing is a
+ * control dependency for PaRSEC, which then takes the size of the next flow of
+ * the message for this one: receive one byte (DEP_CTX->incoming_bytes is 0). */
+#define HICMA_RECV_SHAPE(SPEC, DEP_CTX, PARAMS, ADT)                         \
+    do {                                                                     \
+        if( (PARAMS)->shape_auto ) {                                         \
+            parsec_dep_type_set_arena(&(SPEC)->data, PARSEC_ARENA_AUTO);     \
+            if( 0 == (DEP_CTX)->incoming_bytes ) {                           \
+                parsec_dep_type_set_datatype(&(SPEC)->data, parsec_datatype_int8_t); \
+                parsec_dep_type_set_count(&(SPEC)->data, 1);                 \
+            }                                                                \
+        } else {                                                             \
+            parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                   \
+            parsec_dep_type_set_count(&(SPEC)->data, 1);                     \
+        }                                                                    \
+    } while(0)
+
 /* Matrix format checking macros - determine tile storage format */
 #define IS_DENSE(m, n) (                                 \
        DENSE_DP == params_tlr->decisions[n*params_tlr->NT+m] \
@@ -677,6 +699,7 @@ typedef struct hicma_parsec_params_s {
     int adaptive_memory;      /**< Enable adaptive memory allocation: 0=memory allocated once; 1=memory reallocated per tile after precision decision */
     int promotion_pool;       /**< FP64-sized host buffers kept for the FP64 promotions of the run-time decisions with adaptive_memory: -1 auto (default), 0 off, > 0 buffers per process */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
+    int shape_auto;           /**< Receive the operand tiles of GEMM, SYRK and TRMM in buffers of the size sent ([shape = AUTO]): 1 on (default), 0 buffers of the declared tile type */
     int lookahead;            /**< Lookahead depth */
     int trmm_window;           /**< Soft TRMM A-panel lookahead; -1 is topology-aware, 0 is unbounded */
     int kind_of_problem;      /**< Type of problem being solved */

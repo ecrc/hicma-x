@@ -451,8 +451,8 @@ band_size_dense_local = params_tlr->band_size_dense
 
 // Data flow: Read off-diagonal tile from TRSM and update diagonal tile
 /* Input tile A(m,k): off-diagonal tile from TRSM operation */
-READ  A <- (m-k < params_tlr->band_size_dense) ? C potrf_dtrsm(m, k)             [ type_remote = FULL ]  /* Dense band: full tile */
-        <- C potrf_dtrsm(m, k)                                                   [ type_remote = UV ]   /* Off-band: updated tile */
+READ  A <- (m-k < params_tlr->band_size_dense) ? C potrf_dtrsm(m, k)             [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_FULL_ADT_IDX]); %} ]  /* Dense band: full tile */
+        <- C potrf_dtrsm(m, k)                                                   [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_UV_ADT_IDX]); %} ]   /* Off-band: updated tile */
 
 /* Low-rank compressed tile for off-band regions */
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL    [ type_remote = AR ]   /* Off-band: compressed tile */
@@ -565,13 +565,13 @@ k_next = k+1   /* Next k iteration */
 : descA(m, n)
 
 // Parameters
-READ   A <- (m-k < params_tlr->band_size_dense) ? C potrf_dtrsm(m, k)                                    [ type_remote = FULL ] 
-         <- C potrf_dtrsm(m, k)                                                                          [ type_remote = UV ] 
+READ   A <- (m-k < params_tlr->band_size_dense) ? C potrf_dtrsm(m, k)                                    [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_FULL_ADT_IDX]); %} ] 
+         <- C potrf_dtrsm(m, k)                                                                          [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_UV_ADT_IDX]); %} ] 
 
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL                            [ type_remote = AR ]
 
-READ   B <- (n-k < params_tlr->band_size_dense) ? C potrf_dtrsm(n, k)                                    [ type_remote = FULL ] 
-         <- C potrf_dtrsm(n, k)                                                                          [ type_remote = UV ]
+READ   B <- (n-k < params_tlr->band_size_dense) ? C potrf_dtrsm(n, k)                                    [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_FULL_ADT_IDX]); %} ] 
+         <- C potrf_dtrsm(n, k)                                                                          [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_dense_tlr_dp_UV_ADT_IDX]); %} ]
 
 READ  Br <- (n-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(n, k): NULL                            [ type_remote = AR ]
 

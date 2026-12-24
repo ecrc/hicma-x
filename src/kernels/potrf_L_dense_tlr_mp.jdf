@@ -424,7 +424,7 @@ m = k+1 .. descA->mt-1    /* Row index: diagonal blocks below the first */
 : descA(m, m)
 
 //Parameters
-READ  A <- C potrf_dtrsm(m, k)                                                   [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, m, k, descA->lmt)]; %} ] 
+READ  A <- C potrf_dtrsm(m, k)                                                   [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, m, k, descA->lmt)]); %} ] 
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL    [ type_remote = AR ]
 
 RW    T <- (k == 0) ? A potrf_bind_A(m, m) : T potrf_dsyrk(k-1, m)               [ type_remote = FULL_DP ] 
@@ -528,10 +528,10 @@ band_size_dense_local = params_tlr->band_size_dense  /* Local copy for GPU evalu
 : descA(m, n)
 
 // Parameters
-READ   A <- C potrf_dtrsm(m, k)                            [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, m, k, descA->lmt)]; %} ] 
+READ   A <- C potrf_dtrsm(m, k)                            [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, m, k, descA->lmt)]); %} ] 
 READ  Ar <- (m-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(m, k): NULL                            [ type_remote = AR ]
 
-READ   B <- C potrf_dtrsm(n, k)                            [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, n, k, descA->lmt)]; %} ] 
+READ   B <- C potrf_dtrsm(n, k)                            [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, n, k, descA->lmt)]); %} ] 
 READ  Br <- (n-k >= params_tlr->band_size_dense) ? Cr potrf_dtrsm(n, k): NULL                            [ type_remote = AR ]
 
 RW    C <- (k == 0 && m-n < params_tlr->band_size_dense) ? A potrf_bind_A(m, n)     [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_potrf_L_dense_tlr_mp(params_tlr->decisions, m, n, descA->lmt)]; %} ]

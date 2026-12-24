@@ -36,6 +36,18 @@
   A `PARSEC_MCA_mpi_gpu_aware` other than 0, which PaRSEC now ignores, does
   not switch this rule off (case `gpu_tlr_dp_band2_np2_legacy`).
 
+### Received tiles in buffers of the size sent (`--shape_auto`)
+
+- The tiles that GEMM, SYRK and TRMM tasks receive from other processes and
+  only read use PaRSEC's `[shape = AUTO]`: the buffer has the size of the
+  message, instead of maxrank for a low-rank tile, or FP64 for every tile of
+  kind 10. Tiles that a task updates keep their full-size buffers, as PaRSEC
+  allows AUTO on read-only flows only. Results do not change.
+- `--shape_auto 0` gives the previous buffers, for comparisons. The initial
+  parameter print has a `shape_auto=` field. New CTest and `test_CI.sh` cases
+  `potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2`,
+  `gpu_runtime_shape_off_np2` and `potrf_mesh_rank0_np2` (tiles of rank 0).
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10
