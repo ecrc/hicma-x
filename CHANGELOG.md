@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Run-time precision decisions (kind 10) on a GPU short of memory
+
+- A GPU GEMM that computes in FP64 promotes its FP32 tile to FP64 on the GPU.
+  It allocated the FP64 buffer inside the GEMM, where only clean copies that
+  no task refers to can be freed. When the GPU memory PaRSEC manages was
+  smaller than the matrix there were none, because the next GEMMs refer to
+  every tile that is still updated, and the run aborted in its first GEMMs
+  with `Failed to allocate FP64 dense C tile in GEMM runtime decision`. The
+  room for the FP64 tile is now reserved with the tile's GPU copy, before the
+  task starts: there PaRSEC evicts or writes back other tiles, and the task
+  waits if it has to. The GEMM then promotes the tile in place. A tile that
+  GEMMs still update therefore takes the room of an FP64 tile on the GPU,
+  whatever its precision; transfers and host buffers keep the tile's size.
+  CTest case `gpu_runtime_lowmem`.
+- The cost: a run whose tiles all fit in GPU memory at the FP64 size is as
+  fast as before. A run whose mixed-precision tiles fit, but not at the FP64
+  size, now evicts tiles and is slower: the Cholesky took 2.0 and 3.4 times
+  as long at N = 40960 on an H100 limited to 6000 MiB and 5000 MiB (4468 MiB
+  of mixed-precision tiles, 6560 MiB at the FP64 size).
+
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
 - On InfiniBand nodes where Open MPI 5 does not use UCX (for example because

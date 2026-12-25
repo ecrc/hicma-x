@@ -1010,6 +1010,25 @@ static inline size_t hicma_tile_idx(const hicma_parsec_params_t *params, int m, 
 }
 
 /**
+ * Bytes to reserve on a GPU for the copy of tile (m, n) of descA: its current
+ * size, except that with the run-time decisions (kind 10, every tile dense) a
+ * GEMM may promote an FP32 tile to FP64 on the GPU, in the middle of its body.
+ * The room for that is reserved here, with the copy, where PaRSEC can evict or
+ * write back other tiles and make the task wait; the GEMM body can only free
+ * clean copies nobody refers to, and has to abort when there are none. Only
+ * the tiles a GEMM updates (below the diagonal, from column 1 on) can be
+ * promoted. Transfers still move the tile's current size.
+ */
+static inline size_t hicma_gpu_tile_reserve_bytes(const hicma_parsec_params_t *params,
+                                                  parsec_tiled_matrix_t *descA, int m, int n)
+{
+    const size_t span = descA->super.data_of(&descA->super, m, n)->span;
+    const size_t dp_bytes = (size_t)descA->mb * descA->nb * sizeof(double);
+
+    return (params->adaptive_decision_runtime && m > n && n > 0 && span < dp_bytes) ? dp_bytes : span;
+}
+
+/**
  * Bytes of tile (m, k) as the CPU TRSM leaves it, i.e. what a send of that
  * tile must carry: dense DP tiles in FP64, other dense tiles in FP32 (SP, HP
  * and FP8 tiles are kept in FP32 on the CPU), and low-rank tiles as U and V

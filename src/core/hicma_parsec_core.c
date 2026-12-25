@@ -765,6 +765,16 @@ static void hicma_update_tile_nb_elts(parsec_data_copy_t *active_copy,
     }
 }
 
+#if !defined(PARSEC_GPU_ALLOC_PER_TILE)
+static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr);
+#endif
+
+/* The device copy of C gets room for target_bytes (an FP64 tile), keeping
+ * nothing of its content: the caller has the promoted tile in a work buffer.
+ * PaRSEC reserved that room with the copy (hicma_gpu_tile_reserve_bytes), so
+ * the tile normally grows in place. Allocating here is the fallback for a
+ * copy made at the FP32 size; it fails when the device memory is full of
+ * copies that are dirty, in use or referred to by other tasks. */
 static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device,
                                         parsec_gpu_task_t *gpu_task,
                                         parsec_data_copy_t *active_copy,
@@ -798,6 +808,14 @@ static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device
         *new_ptr_out = active_copy->device_private;
         return 0;
     }
+
+#if !defined(PARSEC_GPU_ALLOC_PER_TILE)
+    if( hicma_gpu_zone_bytes(gpu_device->memory, active_copy->device_private) >= target_bytes ) {
+        hicma_update_tile_nb_elts(active_copy, gpu_task, target_bytes);
+        *new_ptr_out = active_copy->device_private;
+        return 0;
+    }
+#endif
 
     old_ptr = active_copy->device_private;
 
@@ -5073,9 +5091,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         if( DENSE_DP != Cprecision ) {
             /* Always go through the device-side resize: after the k == 0
              * downcast above the tile's span is the FP32 size whatever the
-             * adaptive_* flags are, and PaRSEC sizes every later copy and
-             * device allocation from span. hicma_reallocate_tile_on_gpu is a
-             * no-op when span already covers the FP64 tile. */
+             * adaptive_* flags are, and PaRSEC sizes every later copy from
+             * span. hicma_reallocate_tile_on_gpu only sets span when the
+             * device copy already has room for the FP64 tile. */
             {
                 size_t target_bytes = (size_t)descA->mb * (size_t)descA->nb * sizeof(double);
                 parsec_data_copy_t *c_copy = this_task->data._f_C.data_out;

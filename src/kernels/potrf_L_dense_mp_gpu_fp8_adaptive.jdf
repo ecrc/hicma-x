@@ -44,6 +44,12 @@ extern "C" %{
 static uint32_t undetermined_nb_tasks(struct __parsec_potrf_L_dense_mp_gpu_fp8_adaptive_internal_taskpool_s *__tp);
 static parsec_key_t my_make_key_potrf_dgemm(const parsec_taskpool_t * tp, const parsec_assignment_t * as);
 
+/* Size property of flow C of potrf_dgemm: the bytes to reserve on the GPU for
+ * tile (m, n), with the room for its promotion to FP64. A name and not inline
+ * C, which PaRSEC turns into an int32_t function that a tile of 2 GiB or more
+ * overflows. */
+#define gemm_C_tile_bytes hicma_gpu_tile_reserve_bytes(params_tlr, descA, m, n)
+
 /**
  * Task Priority System:
  * 
@@ -1121,7 +1127,8 @@ CTL ctl_left <- (params_tlr->left_looking > 0 && k == 0 && n >= params_tlr->Q*pa
 ; (m >= (descA->mt - PRI_CHANGE)) ? (descA->mt - m) * (descA->mt - m) * (descA->mt - m) + 3 * ((2 * descA->mt) - m - n - 3) * (m - n) + 6 * (m - k) : PRI_MAX
 
 
-BODY [type=CUDA stage_in=hicma_gpu_stage_in]
+BODY [type=CUDA stage_in=hicma_gpu_stage_in
+      C.size=gemm_C_tile_bytes]
 {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     /* Skip GPU execution for low-rank C blocks */
@@ -1186,7 +1193,8 @@ BODY [type=CUDA stage_in=hicma_gpu_stage_in]
 }
 END
 
-BODY [type=HIP stage_in=hicma_gpu_stage_in]
+BODY [type=HIP stage_in=hicma_gpu_stage_in
+      C.size=gemm_C_tile_bytes]
 {
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     /* Skip GPU execution for low-rank C blocks */
