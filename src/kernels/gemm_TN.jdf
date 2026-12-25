@@ -170,9 +170,9 @@ k = 0 .. 0
 :descC(0, 0)
 
 // Parameters - dummy reads for arena setup
-READ A1 <- NULL       [ type = FULL_SP ]   /**< Dummy read for single precision data */
-READ A2 <- NULL       [ type = FULL_I8 ]   /**< Dummy read for int8 data */
-READ A3 <- NULL       [ type = FULL_I32 ]  /**< Dummy read for int32 data */
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Dummy read for single precision data */
+READ A2 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_gemm_TN_FULL_I8_ADT); %} ]   /**< Dummy read for int8 data */
+READ A3 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_gemm_TN_FULL_I32_ADT); %} ]  /**< Dummy read for int32 data */
 
 BODY
 {
@@ -198,10 +198,10 @@ m = 0 .. descA->nt-1  /**< Column index in matrix A */
 
 // Data flow - read tile and distribute to GEMM tasks
 READ A <- descA(k, m)
-       -> ((k!=descA->mt-1)) ? A GEMM(m, 0 .. m, k)  [ type_remote = FULL_I8 ]   /**< Send as int8 for intermediate iterations */
-       -> ((k==descA->mt-1)) ? A GEMM(m, 0 .. m, k)  [ type_remote = FULL_SP ]   /**< Send as float for final iteration */
-       -> ((k!=descB->mt-1)) ? B GEMM(m .. descC->mt-1, m, k)  [ type_remote = FULL_I8 ]   /**< Send B as int8 for intermediate iterations */
-       -> ((k==descB->mt-1)) ? B GEMM(m .. descC->mt-1, m, k)  [ type_remote = FULL_SP ]   /**< Send B as float for final iteration */
+       -> ((k!=descA->mt-1)) ? A GEMM(m, 0 .. m, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_I8_ADT); %} ]   /**< Send as int8 for intermediate iterations */
+       -> ((k==descA->mt-1)) ? A GEMM(m, 0 .. m, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Send as float for final iteration */
+       -> ((k!=descB->mt-1)) ? B GEMM(m .. descC->mt-1, m, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_I8_ADT); %} ]   /**< Send B as int8 for intermediate iterations */
+       -> ((k==descB->mt-1)) ? B GEMM(m .. descC->mt-1, m, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Send B as float for final iteration */
 
 // Control flow - look-ahead mechanism for better performance
 CTL ctla <- (k >= lookQ) ? ctla GEMM(m, 0 .. m, k-lookQ)   /**< Control signal for A data flow */
@@ -241,7 +241,7 @@ n = 0 .. m            /**< Column index in matrix C (upper triangular: n <= m) *
 
 // Data flow - read tile and send to first GEMM task
 READ C <- descC(m, n)
-       -> C GEMM(m, n, 0)      [ type_remote = FULL_SP ]   /**< Send as single precision to first GEMM iteration */
+       -> C GEMM(m, n, 0)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Send as single precision to first GEMM iteration */
 
 BODY
 {
@@ -285,16 +285,16 @@ k = 0 .. descA->mt-1  /**< Panel index for the k-loop (outer product iteration) 
 : descC(m, n)
 
 // Parameters - data dependencies and flow
-READ A <- ((k!=descA->mt-1)) ? A READ_A(k, m)         [ type_remote = FULL_I8 ]   /**< Read A as int8 for intermediate iterations */
-       <- ((k==descA->mt-1)) ? A READ_A(k, m)         [ type_remote = FULL_SP ]   /**< Read A as float for final iteration */
+READ A <- ((k!=descA->mt-1)) ? A READ_A(k, m)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_I8_ADT); %} ]   /**< Read A as int8 for intermediate iterations */
+       <- ((k==descA->mt-1)) ? A READ_A(k, m)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Read A as float for final iteration */
 
-READ B <- ((k!=descA->mt-1)) ? A READ_A(k, n)         [ type_remote = FULL_I8 ]   /**< Read B as int8 for intermediate iterations */
-       <- ((k==descA->mt-1)) ? A READ_A(k, n)         [ type_remote = FULL_SP ]   /**< Read B as float for final iteration */
+READ B <- ((k!=descA->mt-1)) ? A READ_A(k, n)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_I8_ADT); %} ]   /**< Read B as int8 for intermediate iterations */
+       <- ((k==descA->mt-1)) ? A READ_A(k, n)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Read B as float for final iteration */
 
-RW   C <- (k == 0)             ? C READ_C(m, n)       [ type_remote = FULL_SP ]   /**< Read initial C as float */
-       <- (k != 0)             ? C GEMM( m, n, k-1 )  [ type_remote = FULL_I32 ]  /**< Read C from previous iteration as int32 */
+RW   C <- (k == 0)             ? C READ_C(m, n)       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_SP_ADT); %} ]   /**< Read initial C as float */
+       <- (k != 0)             ? C GEMM( m, n, k-1 )  [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemm_TN_FULL_I32_ADT); %} ]  /**< Read C from previous iteration as int32 */
        -> (k == (descA->mt-1)) ? descC(m, n)          /**< Write final result back to matrix C */
-       -> (k != (descA->mt-1)) ? C GEMM( m, n, k+1 )  [ type_remote = FULL_I32 ]  /**< Pass C to next iteration as int32 */
+       -> (k != (descA->mt-1)) ? C GEMM( m, n, k+1 )  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemm_TN_DEFAULT_ADT, PARSEC_gemm_TN_FULL_I32_ADT); %} ]  /**< Pass C to next iteration as int32 */
 
 // Control flow - look-ahead mechanism for better performance
 CTL ctla -> (k < (descA->mt-lookQ)) ? ctla READ_A(k+lookQ, m)   /**< Control signal for A data prefetching */

@@ -48,7 +48,7 @@ n = %{ return parsec_imax(m-params_tlr->band_size_dense+1, 0); %} .. m
 // Parameters
 RW D <- descA(m, n)               
      -> descA(m, n)     
-READ D1 <- NULL                       [ type_remote = FULL ]
+READ D1 <- NULL                       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_compress_FULL_ADT); %} ]
 
 BODY
 {
@@ -187,7 +187,7 @@ n = 0 .. m-params_tlr->band_size_dense
 :descAr(m, n)
 
 READ R <- descAr(m, n)             
-       -> R generate_approximate_L(m, n)     [ type_remote = AR ]
+       -> R generate_approximate_L(m, n)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_matrix_compress_DEFAULT_ADT, PARSEC_matrix_compress_AR_ADT); %} ]
 
 BODY
 {
@@ -205,7 +205,7 @@ n = 0 .. m-params_tlr->band_size_dense
 
 :descAr(m, n)
 
-RW R <- R generate_approximate_L(m, n)       [ type_remote = AR ]
+RW R <- R generate_approximate_L(m, n)       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_compress_AR_ADT); %} ]
      -> descAr(m, n)                         
 
 BODY
@@ -227,10 +227,10 @@ n = 0 .. m-params_tlr->band_size_dense
 :descA(m, n)
 
 // Parameters
-RW R <- R READ_R(m, n)             [ type_remote = AR ]
-     -> R WRITE_R(m, n)            [ type_remote = AR ]
+RW R <- R READ_R(m, n)             [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_compress_AR_ADT); %} ]
+     -> R WRITE_R(m, n)            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_matrix_compress_DEFAULT_ADT, PARSEC_matrix_compress_AR_ADT); %} ]
 
-READ A <- NULL                     [ type_remote = UV ]
+READ A <- NULL                     [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_compress_UV_ADT); %} ]
 
 BODY
 {

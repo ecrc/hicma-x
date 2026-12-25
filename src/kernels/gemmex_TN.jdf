@@ -103,7 +103,7 @@ k = 0 .. 0
 :descC(0, 0)
 
 // Parameters - dummy read for arena initialization
-READ A1 <- NULL       [ type = FULL_I8 ]
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_gemmex_TN_FULL_I8_ADT); %} ]
 
 BODY
 {
@@ -125,7 +125,7 @@ m = 0 .. descA->nt-1  // Tile column index
 
 // Read tile A(k,m) and send to all GEMM tasks in the same row
 READ A <- descA(k, m)         
-       -> A GEMM(m, 0 .. descC->nt-1, k)  [type_remote=FULL_I8]
+       -> A GEMM(m, 0 .. descC->nt-1, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_DEFAULT_ADT, PARSEC_gemmex_TN_FULL_I8_ADT); %} ]
 
 // Control flow for lookahead optimization
 CTL ctla <- (k >= lookQ) ? ctla GEMM(m, 0 .. descC->nt-1, k-lookQ)
@@ -162,7 +162,7 @@ n = 0 .. descB->nt-1  // Tile column index
 
 // Read tile B(k,n) and send to all GEMM tasks in the same column
 READ B <- descB(k, n)        
-       -> B GEMM(0 .. descC->mt-1, n, k)  [type_remote=FULL_I8]
+       -> B GEMM(0 .. descC->mt-1, n, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_DEFAULT_ADT, PARSEC_gemmex_TN_FULL_I8_ADT); %} ]
 
 // Control flow for lookahead optimization
 CTL ctlb <- (k >= lookP) ? ctlb GEMM(0 .. descC->mt-1, n, k-lookP)
@@ -199,7 +199,7 @@ n = 0 .. descC->nt-1  // Tile column index
 
 // Read initial tile C(m,n) and send to first GEMM task in the sequence
 READ C <- descC(m, n)
-       -> C GEMM(m, n, 0)      [ type_remote = FULL_SP ]
+       -> C GEMM(m, n, 0)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_DEFAULT_ADT, PARSEC_gemmex_TN_FULL_SP_ADT); %} ]
 
 BODY
 {
@@ -235,8 +235,8 @@ k = 0 .. descA->mt-1  // Reduction dimension (inner product dimension)
 : descC(m, n)
 
 // Data dependencies - read input tiles and manage accumulation
-READ A <-  A READ_A(k, m)         [type_remote=FULL_I8]  // Read tile A(k,m) - transposed
-READ B <-  B READ_B(k, n)         [type_remote=FULL_I8]  // Read tile B(k,n) - not transposed
+READ A <-  A READ_A(k, m)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_FULL_I8_ADT); %} ]  // Read tile A(k,m) - transposed
+READ B <-  B READ_B(k, n)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_FULL_I8_ADT); %} ]  // Read tile B(k,n) - not transposed
 
 // Read-Write dependencies for accumulation pattern
 RW   C <- (k == 0)             ? C READ_C(m, n)         // First iteration: read initial C

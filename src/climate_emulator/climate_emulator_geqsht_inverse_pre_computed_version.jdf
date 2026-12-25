@@ -44,10 +44,10 @@ n = 0 .. desc_f_spatial->lnt-1
 : desc_f_spatial(0, n)
 
 READ flm   <- desc_flm(0, n)
-           -> flm task(n)               [ type_remote = flm ]
+           -> flm task(n)               [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_DEFAULT_ADT, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_flm_ADT); %} ]
 
 READ f_spatial <- desc_f_spatial(0, n)
-               -> f_spatial task(n)     [ type_remote = f_spatial ]
+               -> f_spatial task(n)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_DEFAULT_ADT, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_f_spatial_ADT); %} ]
 
 BODY
 {
@@ -84,10 +84,10 @@ rank_of_desc_f_spatial = %{ return desc_f_spatial->super.rank_of(&desc_f_spatial
 
 : desc_f_spatial(0, n)
 
-RW f_spatial <- f_spatial bind_gpu(n)     [ type_remote = f_spatial ]
+RW f_spatial <- f_spatial bind_gpu(n)     [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_f_spatial_ADT); %} ]
              -> desc_f_spatial(0, n)
 
-READ flm   <- flm bind_gpu(n)             [ type_remote = flm ]
+READ flm   <- flm bind_gpu(n)             [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_climate_emulator_geqsht_inverse_pre_computed_version_flm_ADT); %} ]
 READ Zlm   <- desc_Zlm(0, rank_of_desc_f_spatial) 
 READ SC    <- desc_SC(0, rank_of_desc_f_spatial) 
 

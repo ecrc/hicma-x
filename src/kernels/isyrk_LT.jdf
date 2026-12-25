@@ -74,7 +74,7 @@ k = 0 .. 0
 :descC(0, 0)
 
 // Parameters - placeholder for 8-bit integer data type
-READ A1 <- NULL       [ type = FULL_I8 ]
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]
 
 BODY
 {
@@ -98,7 +98,7 @@ dsyrk(n, k)
   : descC(n,n)
 
   /* Data dependencies for SYRK operation */
-  READ  A    <- A dsyrk_in_data_A0(n, k) [type_remote=FULL_I8]  /* Read block A(k,n) */
+  READ  A    <- A dsyrk_in_data_A0(n, k) [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]  /* Read block A(k,n) */
   RW    C    <- ((0==k)) ? descC(n,n)                           /* First iteration: read from original C */
              <- ((k>=1)) ? C dsyrk(n, k-1)                      /* Subsequent iterations: read from previous SYRK result */
              -> ((descA->mt>=(2+k))) ? C dsyrk(n, k+1)          /* Pass result to next iteration if more rows exist */
@@ -161,7 +161,7 @@ dsyrk_in_data_A0(n, k) [profile = off]
 
   /* Data flow: read from original matrix A and pass to SYRK computation */
   READ  A    <- descA(k,n)                    /* Read block A(k,n) from original matrix */
-             -> A dsyrk(n, k) [type_remote=FULL_I8]  /* Pass to SYRK task as 8-bit integer */
+             -> A dsyrk(n, k) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_isyrk_LT_DEFAULT_ADT, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]  /* Pass to SYRK task as 8-bit integer */
 
 BODY
 {
@@ -188,8 +188,8 @@ dgemm(n, m, k)
   : descC(m,n)
 
   /* Data dependencies for GEMM operation */
-  READ  A    <- A dgemm_in_data_A0(m, k) [type_remote=FULL_I8]  /* Read block A(k,m) */
-  READ  B    <- B dgemm_in_data_A1(n, k) [type_remote=FULL_I8]  /* Read block A(k,n) */
+  READ  A    <- A dgemm_in_data_A0(m, k) [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]  /* Read block A(k,m) */
+  READ  B    <- B dgemm_in_data_A1(n, k) [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]  /* Read block A(k,n) */
   RW    C    <- ((k>=1)) ? C dgemm(n, m, k-1)                   /* Read from previous GEMM result */
              <- ((0==k)) ? descC(m,n)                           /* First iteration: read from original C */
              -> ((descA->mt==(k+1))) ? descC(m,n)               /* Last iteration: write back to original C */
@@ -256,7 +256,7 @@ dgemm_in_data_A1(n, k) [profile = off]
 
   /* Data flow: read from original matrix A and pass to GEMM tasks as matrix B */
   READ  B    <- descA(k,n)                                                    /* Read block A(k,n) from original matrix */
-             -> B dgemm(n, (n+1)..(descC->mt-1), k) [type_remote=FULL_I8]    /* Pass to GEMM tasks as 8-bit integer */
+             -> B dgemm(n, (n+1)..(descC->mt-1), k) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_isyrk_LT_DEFAULT_ADT, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]    /* Pass to GEMM tasks as 8-bit integer */
 
 /* Look-ahead control flow (currently commented out) */
 //CTL ctlb <- (k >= lookP) ? ctlb dgemm(n, (n+1)..(descC->mt-1), k-lookP)
@@ -284,7 +284,7 @@ dgemm_in_data_A0(m, k) [profile = off]
 
   /* Data flow: read from original matrix A and pass to GEMM tasks as matrix A */
   READ  A    <- descA(k,m)                                                    /* Read block A(k,m) from original matrix */
-             -> A dgemm(0..(descC->mt-2), m, k) [type_remote=FULL_I8]        /* Pass to GEMM tasks as 8-bit integer */
+             -> A dgemm(0..(descC->mt-2), m, k) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_isyrk_LT_DEFAULT_ADT, PARSEC_isyrk_LT_FULL_I8_ADT); %} ]        /* Pass to GEMM tasks as 8-bit integer */
 
 /* Look-ahead control flow (currently commented out) */
 //CTL ctla <- (k >= lookQ) ? ctla dgemm(0..(descC->mt-2), m, k-lookQ) 

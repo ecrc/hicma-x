@@ -242,8 +242,8 @@ num_trsm_prev = %{ return (k > 0)? analysis->trsm_num[k-1] : -1; %}
 
 // Data flow: Read initial data from matrix or previous SYRK, then produce for TRSM
 RW T <- ( k == 0 || num_syrk == 0 ) ? descA(k, k)          /* Read initial data from matrix or previous SYRK */
-     <- (1)? T potrf_dsyrk(last_syrk, k)                                                                         [ type_remote = FULL ]
-     -> (num_trsm > 0) ? [ mi = 0 .. num_trsm-1 ] T potrf_dtrsm( %{ return analysis->trsm[k][mi]; %}, k )        [ type_remote = FULL ]
+     <- (1)? T potrf_dsyrk(last_syrk, k)                                                                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_FULL_ADT); %} ]
+     -> (num_trsm > 0) ? [ mi = 0 .. num_trsm-1 ] T potrf_dtrsm( %{ return analysis->trsm[k][mi]; %}, k )        [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_FULL_ADT); %} ]
      -> descA(k, k)                                                                                             
 
 /* ============================================================================
@@ -439,7 +439,7 @@ last_local_gemm = %{ return (num_local_gemm > 0 && descA->super.myrank == descA-
  * ============================================================================ */
 
 // Read triangular factor from POTRF kernel
-READ  T <- T potrf_dpotrf(k)                                                                                   [ type_remote = FULL ]
+READ  T <- T potrf_dpotrf(k)                                                                                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_FULL_ADT); %} ]
 
 /* ============================================================================
  * MAIN DATA FLOW FOR DENSE TILES
@@ -447,11 +447,11 @@ READ  T <- T potrf_dpotrf(k)                                                    
 
 // Main data flow: Read from matrix or previous GEMM, produce for SYRK and subsequent GEMMs
 RW    C <- (k == 0 || num_local_gemm == 0) ? descA(m, k)
-        <- C potrf_dgemm(m, k, last_local_gemm)                                                                [ type_remote = UV ]
-        -> A potrf_dsyrk(k, m)                                                                                 [ layout_remote = MPI_DOUBLE count_remote = size ]
-        -> (local_mi > 0) ? [ ni_1 = 0 .. local_mi-1 ] A potrf_dgemm(m, %{ return analysis->trsm[k][ni_1]; %}, k)                             [ layout_remote = MPI_DOUBLE count_remote = size ]
-        -> (num_trsm-1 >= local_mi+1) ? [ mi_1 = local_mi+1 .. num_trsm-1 ] B potrf_dgemm(%{ return analysis->trsm[k][mi_1]; %}, m, k)        [ layout_remote = MPI_DOUBLE count_remote = size ]
-        -> descA(m, k)                                                                                         [ layout_remote = MPI_DOUBLE count_remote = size ]
+        <- C potrf_dgemm(m, k, last_local_gemm)                                                                [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT); %} ]
+        -> A potrf_dsyrk(k, m)                                                                                 [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, MPI_DOUBLE, size); %} ]
+        -> (local_mi > 0) ? [ ni_1 = 0 .. local_mi-1 ] A potrf_dgemm(m, %{ return analysis->trsm[k][ni_1]; %}, k)                             [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, MPI_DOUBLE, size); %} ]
+        -> (num_trsm-1 >= local_mi+1) ? [ mi_1 = local_mi+1 .. num_trsm-1 ] B potrf_dgemm(%{ return analysis->trsm[k][mi_1]; %}, m, k)        [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, MPI_DOUBLE, size); %} ]
+        -> descA(m, k)
 
 /* ============================================================================
  * RANK DATA FLOW FOR SPARSE TILES
@@ -459,10 +459,10 @@ RW    C <- (k == 0 || num_local_gemm == 0) ? descA(m, k)
 
 // Rank data flow: Read rank information from matrix or previous GEMM, produce for SYRK and subsequent GEMMs
 READ  Cr <- (k == 0 || num_local_gemm == 0) ? descAr(m, k)
-         <- Cr potrf_dgemm(m, k, last_local_gemm)                                                              [ type_remote = AR ]
-         -> Ar potrf_dsyrk(k, m)                                                                               [ type_remote = AR ]
-         -> (local_mi > 0) ? [ ni_2 = 0 .. local_mi-1 ] Ar potrf_dgemm(m, %{ return analysis->trsm[k][ni_2]; %}, k)                           [ type_remote = AR ] 
-         -> (num_trsm-1 >= local_mi+1) ? [ mi_2 = local_mi+1 .. num_trsm-1 ] Br potrf_dgemm(%{ return analysis->trsm[k][mi_2]; %}, m, k)      [ type_remote = AR ] 
+         <- Cr potrf_dgemm(m, k, last_local_gemm)                                                              [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
+         -> Ar potrf_dsyrk(k, m)                                                                               [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
+         -> (local_mi > 0) ? [ ni_2 = 0 .. local_mi-1 ] Ar potrf_dgemm(m, %{ return analysis->trsm[k][ni_2]; %}, k)                           [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ] 
+         -> (num_trsm-1 >= local_mi+1) ? [ mi_2 = local_mi+1 .. num_trsm-1 ] Br potrf_dgemm(%{ return analysis->trsm[k][mi_2]; %}, m, k)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ] 
          -> descAr(m, k)                                                                                      
 
 /* ============================================================================
@@ -674,7 +674,7 @@ last_syrk = %{ return (num_syrk > 0) ? analysis->syrk_local[m][num_syrk-1] : -1;
 
 // Read data from TRSM kernel (both dense and rank information)
 READ  A  <- C  potrf_dtrsm(m, k)               [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ]
-READ  Ar <- Cr potrf_dtrsm(m, k)               [ type_remote = AR ]
+READ  Ar <- Cr potrf_dtrsm(m, k)               [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
 
 /* ============================================================================
  * MAIN DATA FLOW FOR DIAGONAL BLOCKS
@@ -682,8 +682,8 @@ READ  Ar <- Cr potrf_dtrsm(m, k)               [ type_remote = AR ]
 
 // Main data flow: Read from matrix or previous SYRK, produce for next SYRK or POTRF
 RW    T <- (local_ki == 0) ? descA(m, m)
-        <- T potrf_dsyrk(%{ return analysis->syrk_local[m][local_ki-1]; %}, m)                                         [ type_remote = FULL ] 
-        -> (k == last_syrk) ? T potrf_dpotrf(m) : T potrf_dsyrk(%{ return analysis->syrk_local[m][local_ki+1]; %}, m)  [ type_remote = FULL ]
+        <- T potrf_dsyrk(%{ return analysis->syrk_local[m][local_ki-1]; %}, m)                                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_FULL_ADT); %} ] 
+        -> (k == last_syrk) ? T potrf_dpotrf(m) : T potrf_dsyrk(%{ return analysis->syrk_local[m][local_ki+1]; %}, m)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_FULL_ADT); %} ]
 
 /* ============================================================================
  * CONTROL FLOW FOR LOOKAHEAD OPTIMIZATION
@@ -877,11 +877,11 @@ k_next = %{ return (local_ki < num_gemm-1 && descA->super.myrank == descA->super
 
 // Read data from TRSM kernels (both dense and rank information for matrix A)
 READ   A <- C  potrf_dtrsm(m, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ] 
-READ  Ar <- Cr potrf_dtrsm(m, k)                                         [ type_remote = AR ]
+READ  Ar <- Cr potrf_dtrsm(m, k)                                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
 
 // Read data from TRSM kernels (both dense and rank information for matrix B)
 READ   B <- C  potrf_dtrsm(n, k)                                         [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT_IDX]); %} ]
-READ  Br <- Cr potrf_dtrsm(n, k)                                         [ type_remote = AR ]
+READ  Br <- Cr potrf_dtrsm(n, k)                                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
 
 /* ============================================================================
  * MAIN DATA FLOW FOR DENSE TILES
@@ -889,9 +889,9 @@ READ  Br <- Cr potrf_dtrsm(n, k)                                         [ type_
 
 // Main data flow: Read from matrix or previous GEMM, produce for next GEMM or TRSM
 RW     C <- (local_ki == 0) ? descA(m, n)
-         <- C potrf_dgemm(m, n, k_pre)                                   [ type_remote = UV ]
-         -> (k == last_gemm) ? C potrf_dtrsm(m, n)                       [ layout_remote = MPI_DOUBLE count_remote = size ]
-         -> (k != last_gemm) ? C potrf_dgemm(m, n, k_next)               [ layout_remote = MPI_DOUBLE count_remote = size ]
+         <- C potrf_dgemm(m, n, k_pre)                                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_UV_ADT); %} ]
+         -> (k == last_gemm) ? C potrf_dtrsm(m, n)                       [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, MPI_DOUBLE, size); %} ]
+         -> (k != last_gemm) ? C potrf_dgemm(m, n, k_next)               [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, MPI_DOUBLE, size); %} ]
 
 /* ============================================================================
  * RANK DATA FLOW FOR SPARSE TILES
@@ -899,9 +899,9 @@ RW     C <- (local_ki == 0) ? descA(m, n)
 
 // Rank data flow: Read rank information from matrix or previous GEMM, produce for next GEMM or TRSM
 RW    Cr <- (local_ki == 0) ? descAr(m, n)
-         <- Cr potrf_dgemm(m, n, k_pre)                                  [ type_remote = AR ]
-         -> (k == last_gemm) ? Cr potrf_dtrsm(m, n)                      [ type_remote = AR ]
-         -> (k != last_gemm) ? Cr potrf_dgemm(m, n, k_next)              [ type_remote = AR ]
+         <- Cr potrf_dgemm(m, n, k_pre)                                  [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
+         -> (k == last_gemm) ? Cr potrf_dtrsm(m, n)                      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
+         -> (k != last_gemm) ? Cr potrf_dgemm(m, n, k_next)              [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_sparse_tlr_dp_general_DEFAULT_ADT, PARSEC_potrf_L_sparse_tlr_dp_general_AR_ADT); %} ]
 
 /* ============================================================================
  * TASK PRIORITY CALCULATION

@@ -58,7 +58,7 @@ n = %{ return parsec_imax(m-band_size_dense+1, 0); %} .. m
 
 // Parameters: read the dense tile data
 READ D <- descA(m, n)                       
-       -> D matrix_uncompress_band(m, n)           [ type_remote = FULL ]
+       -> D matrix_uncompress_band(m, n)           [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_matrix_uncompress_DEFAULT_ADT, PARSEC_matrix_uncompress_FULL_ADT); %} ]
 
 BODY
 {
@@ -84,10 +84,10 @@ size = 0
 
 // Parameters: read U factor and rank information (only if rank > 0)
 READ U <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? descA(m, n): NULL                      
-       -> (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? U matrix_uncompress_L(m, n)                   [ layout_remote = MPI_DOUBLE count_remote = size ] 
+       -> (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? U matrix_uncompress_L(m, n)                   [ shape = %{ HICMA_SEND_COUNT_SHAPE(spec, PARSEC_matrix_uncompress_DEFAULT_ADT, PARSEC_matrix_uncompress_DEFAULT_ADT, MPI_DOUBLE, size); %} ] 
 
 READ R <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? descAr(m, n): NULL                     
-       -> (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? R matrix_uncompress_L(m, n)                   [ type_remote = AR ]
+       -> (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? R matrix_uncompress_L(m, n)                   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_matrix_uncompress_DEFAULT_ADT, PARSEC_matrix_uncompress_AR_ADT); %} ]
 
 BODY
 {
@@ -115,7 +115,7 @@ n = %{ return parsec_imax(m-band_size_dense+1, 0); %} .. m
 :descA0(m, n)
 
 // Parameters: read compressed data and write to uncompressed matrix
-READ D  <- D READ_band(m, n)             [ type_remote = FULL ]
+READ D  <- D READ_band(m, n)             [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_uncompress_FULL_ADT); %} ]
 READ D2 <- descA0(m, n)                  
 
 BODY
@@ -147,8 +147,8 @@ n = 0 .. m-band_size_dense
 
 // Parameters: read rank info, U factor, and write to uncompressed matrix
 READ D <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? descA0(m, n): NULL                      
-READ R <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? R READ_UR(m, n): NULL                   [ type_remote = AR ]
-READ U <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? U READ_UR(m, n): NULL                   [ type_remote = UV ]
+READ R <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? R READ_UR(m, n): NULL                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_uncompress_AR_ADT); %} ]
+READ U <- (%{ return analysis->final_rank[n*descA->mt+m] > 0; %})? U READ_UR(m, n): NULL                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_matrix_uncompress_UV_ADT); %} ]
 
 BODY
 {

@@ -113,12 +113,12 @@ n = 0 .. m            /**< Column index of matrix block (lower triangular) */
 :descA(m, n)
 
 READ A <- descA(m, n)
-       -> (m == 0 && n == 0) ? T potrf_hsdpotrf(0)                                                [ type_remote = DOUBLE ]
-       -> (m < params_tlr->band_size_dense_dp && n == 0) ? C potrf_hsdtrsm(m, 0)                  [ type_remote = DOUBLE ]
-       -> (m >= params_tlr->band_size_dense_dp && n == 0) ? C potrf_hsdtrsm(m, 0)                 [ type_remote = SINGLE ]
-       -> (m == n && n > 0) ? T potrf_hsdsyrk(0, m)                                               [ type_remote = DOUBLE ]
-       -> (m != n && n > 0 && m-n < params_tlr->band_size_dense_dp) ? C potrf_hsdgemm(m, n, 0)    [ type_remote = DOUBLE ]
-       -> (m != n && n > 0 && m-n >= params_tlr->band_size_dense_dp) ? C potrf_hsdgemm(m, n, 0)   [ type_remote = SINGLE ]
+       -> (m == 0 && n == 0) ? T potrf_hsdpotrf(0)                                                [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+       -> (m < params_tlr->band_size_dense_dp && n == 0) ? C potrf_hsdtrsm(m, 0)                  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+       -> (m >= params_tlr->band_size_dense_dp && n == 0) ? C potrf_hsdtrsm(m, 0)                 [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+       -> (m == n && n > 0) ? T potrf_hsdsyrk(0, m)                                               [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+       -> (m != n && n > 0 && m-n < params_tlr->band_size_dense_dp) ? C potrf_hsdgemm(m, n, 0)    [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+       -> (m != n && n > 0 && m-n >= params_tlr->band_size_dense_dp) ? C potrf_hsdgemm(m, n, 0)   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
 BODY
 {
@@ -161,10 +161,10 @@ info = 0  /**< Error code for recursive factorization calls */
 :descA(k, k)
 
 // Data flow: Read input, write output, trigger dependent tasks
-RW T <- (k == 0) ? A potrf_bind_A(k, k) : T potrf_hsdsyrk(k-1, k)                                                      [ type_remote = DOUBLE ]
-     -> (!convert_at_sender) ? T potrf_hsdtrsm(k+1..descA->mt-1, k)                                       [ type_remote = DOUBLE ]
-     -> (convert_at_sender) ? T potrf_hsdtrsm(k+1..k+params_tlr->band_size_dense_dp-1, k)                     [ type_remote = DOUBLE ]
-     -> (convert_at_sender && k < descA->mt-params_tlr->band_size_dense_dp) ? T0 potrf_hsdpotrf_convert(k)    [ type_remote = DOUBLE ] 
+RW T <- (k == 0) ? A potrf_bind_A(k, k) : T potrf_hsdsyrk(k-1, k)                                                      [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+     -> (!convert_at_sender) ? T potrf_hsdtrsm(k+1..descA->mt-1, k)                                       [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+     -> (convert_at_sender) ? T potrf_hsdtrsm(k+1..k+params_tlr->band_size_dense_dp-1, k)                     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+     -> (convert_at_sender && k < descA->mt-params_tlr->band_size_dense_dp) ? T0 potrf_hsdpotrf_convert(k)    [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ] 
      -> descA(k, k)                                                             
 
 ; (k >= (descA->mt - PRI_CHANGE)) ? (descA->mt - k) * (descA->mt - k) * (descA->mt - k) : PRI_MAX
@@ -250,10 +250,10 @@ k = 0 .. descA->mt-1-params_tlr->band_size_dense_dp
 :descA(k, k)
 
 // Data flow: Read double precision input, write single precision output
-READ T0 <- (convert_at_sender) ? T potrf_hsdpotrf(k) : NULL                                            [ type_remote = DOUBLE ]
+READ T0 <- (convert_at_sender) ? T potrf_hsdpotrf(k) : NULL                                            [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
 
-RW T <- (convert_at_sender) ? NEW : NULL                                                               [ type = SINGLE ] 
-     -> (convert_at_sender) ? T potrf_hsdtrsm(k+params_tlr->band_size_dense_dp..descA->mt-1, k)        [ type_remote = SINGLE ]
+RW T <- (convert_at_sender) ? NEW : NULL                                                               [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ] 
+     -> (convert_at_sender) ? T potrf_hsdtrsm(k+params_tlr->band_size_dense_dp..descA->mt-1, k)        [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
 ; (k >= (descA->mt - PRI_CHANGE)) ? (descA->mt - k) * (descA->mt - k) * (descA->mt - k) : PRI_MAX
 
@@ -301,23 +301,23 @@ k = 0 .. m-1          /**< Column index of source diagonal block */
 : descA(m, k)
 
 // Parameters
-READ  T <- (!convert_at_sender) ? T potrf_hsdpotrf(k)                                                      [ type_remote = DOUBLE ]
-        <- (convert_at_sender && m-k < params_tlr->band_size_dense_dp) ? T potrf_hsdpotrf(k)                   [ type_remote = DOUBLE ] 
-        <- (convert_at_sender && m-k >= params_tlr->band_size_dense_dp) ? T potrf_hsdpotrf_convert(k)          [ type_remote = SINGLE ] 
+READ  T <- (!convert_at_sender) ? T potrf_hsdpotrf(k)                                                      [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- (convert_at_sender && m-k < params_tlr->band_size_dense_dp) ? T potrf_hsdpotrf(k)                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ] 
+        <- (convert_at_sender && m-k >= params_tlr->band_size_dense_dp) ? T potrf_hsdpotrf_convert(k)          [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ] 
 
-RW    C <- (k == 0 && (m-k) < params_tlr->band_size_dense_dp) ? A potrf_bind_A(m, k)                   [ type_remote = DOUBLE ]
-        <- (k == 0 && (m-k) >= params_tlr->band_size_dense_dp) ? A potrf_bind_A(m, k)                  [ type_remote = SINGLE ]
-        <- ((m-k) < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, k, k-1)                        [ type_remote = DOUBLE ]
-        <- C potrf_hsdgemm(m, k, k-1)                                                                  [ type_remote = SINGLE ]
-        -> ((m-k) < params_tlr->band_size_dense_dp)? A potrf_hsdsyrk(k, m)                             [ type_remote = DOUBLE ]
-        -> ((m-k) < params_tlr->band_size_dense_dp)? A potrf_hsdgemm(m, k+1..m-1, k)                   [ type_remote = DOUBLE ]
-        -> ((m-k) < params_tlr->band_size_dense_dp && !convert_at_sender)? B potrf_hsdgemm(m+1..descA->mt-1, m, k)                        [ type_remote = DOUBLE ]
-        -> (m-k < params_tlr->band_size_dense_dp && convert_at_sender) ? B potrf_hsdgemm(m+1 .. m+params_tlr->band_size_dense_dp-1, m, k)     [ type_remote = DOUBLE ]
-        -> (m-k < params_tlr->band_size_dense_dp && convert_at_sender) ? C0 potrf_hsdtrsm_convert(m, k)                                       [ type_remote = DOUBLE ]
+RW    C <- (k == 0 && (m-k) < params_tlr->band_size_dense_dp) ? A potrf_bind_A(m, k)                   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- (k == 0 && (m-k) >= params_tlr->band_size_dense_dp) ? A potrf_bind_A(m, k)                  [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        <- ((m-k) < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, k, k-1)                        [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- C potrf_hsdgemm(m, k, k-1)                                                                  [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> ((m-k) < params_tlr->band_size_dense_dp)? A potrf_hsdsyrk(k, m)                             [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> ((m-k) < params_tlr->band_size_dense_dp)? A potrf_hsdgemm(m, k+1..m-1, k)                   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> ((m-k) < params_tlr->band_size_dense_dp && !convert_at_sender)? B potrf_hsdgemm(m+1..descA->mt-1, m, k)                        [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> (m-k < params_tlr->band_size_dense_dp && convert_at_sender) ? B potrf_hsdgemm(m+1 .. m+params_tlr->band_size_dense_dp-1, m, k)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> (m-k < params_tlr->band_size_dense_dp && convert_at_sender) ? C0 potrf_hsdtrsm_convert(m, k)                                       [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
         -> ((m-k) < params_tlr->band_size_dense_dp)? descA(m, k)                                       
-        -> ((m-k) >= params_tlr->band_size_dense_dp)? A potrf_hsdsyrk(k, m)                            [ type_remote = SINGLE ]
-        -> ((m-k) >= params_tlr->band_size_dense_dp)? A potrf_hsdgemm(m, k+1..m-1, k)                  [ type_remote = SINGLE ]
-        -> ((m-k) >= params_tlr->band_size_dense_dp)? B potrf_hsdgemm(m+1..descA->mt-1, m, k)          [ type_remote = SINGLE ]
+        -> ((m-k) >= params_tlr->band_size_dense_dp)? A potrf_hsdsyrk(k, m)                            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> ((m-k) >= params_tlr->band_size_dense_dp)? A potrf_hsdgemm(m, k+1..m-1, k)                  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> ((m-k) >= params_tlr->band_size_dense_dp)? B potrf_hsdgemm(m+1..descA->mt-1, m, k)          [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
         -> ((m-k) >= params_tlr->band_size_dense_dp)? descA(m, k)                                     
 
 //CTL ctl <- (params_tlr->lookahead > 0 && m > params_tlr->lookahead+k)? ctl potrf_hsdsyrk(k, k+1)
@@ -398,10 +398,10 @@ k = %{ return parsec_imax(m-params_tlr->band_size_dense_dp+1, 0); %} .. m-1
 // Parallel partitioning
 : descA(m, k)
 
-READ C0 <- (convert_at_sender) ? C potrf_hsdtrsm(m, k) : NULL                                                                                              [ type_remote = DOUBLE ]
+READ C0 <- (convert_at_sender) ? C potrf_hsdtrsm(m, k) : NULL                                                                                              [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
 
-RW   C  <- (convert_at_sender && m+params_tlr->band_size_dense_dp < descA->lmt) ? NEW : NULL                                                               [ type = SINGLE ]
-        -> (convert_at_sender && m+params_tlr->band_size_dense_dp < descA->lmt) ? B potrf_hsdgemm(m+params_tlr->band_size_dense_dp..descA->mt-1, m, k)     [ type_remote = SINGLE ]
+RW   C  <- (convert_at_sender && m+params_tlr->band_size_dense_dp < descA->lmt) ? NEW : NULL                                                               [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> (convert_at_sender && m+params_tlr->band_size_dense_dp < descA->lmt) ? B potrf_hsdgemm(m+params_tlr->band_size_dense_dp..descA->mt-1, m, k)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
 ; (m >= (descA->mt - PRI_CHANGE)) ? (descA->mt - m) * (descA->mt - m) * (descA->mt - m) + 3 * ((2 * descA->mt) - k - m - 1) * (m - k) : PRI_MAX
 
@@ -447,11 +447,11 @@ m = k+1 .. descA->mt-1  /**< Row/column index of target diagonal block */
 : descA(m, m)
 
 //Parameters
-READ  A <- (m-k < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, k)         [ type_remote = DOUBLE ]
-        <- C potrf_hsdtrsm(m, k)                                                 [ type_remote = SINGLE ]
+READ  A <- (m-k < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, k)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- C potrf_hsdtrsm(m, k)                                                 [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
-RW    T <- (k == 0)   ? A potrf_bind_A(m, m) : T potrf_hsdsyrk(k-1, m)           [ type_remote = DOUBLE ]
-        -> (m == k+1) ? T potrf_hsdpotrf(m)  : T potrf_hsdsyrk(k+1, m)           [ type_remote = DOUBLE ]
+RW    T <- (k == 0)   ? A potrf_bind_A(m, m) : T potrf_hsdsyrk(k-1, m)           [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> (m == k+1) ? T potrf_hsdpotrf(m)  : T potrf_hsdsyrk(k+1, m)           [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
 
 //CTL ctl -> (params_tlr->lookahead > 0 && m == k+1)? ctl potrf_hsdtrsm(params_tlr->lookahead+m .. descA->mt-1, k)
 
@@ -534,30 +534,30 @@ n = k+1 .. m-1          /**< Column index of target block */
 : descA(m, n)
 
 // Parameters
-READ  A <- (m-k < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, k)                         [ type_remote = DOUBLE ]
-        <- C potrf_hsdtrsm(m, k)                                                                 [ type_remote = SINGLE ]
+READ  A <- (m-k < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, k)                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- C potrf_hsdtrsm(m, k)                                                                 [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
-READ   B <- (n-k < params_tlr->band_size_dense_dp && m-n < params_tlr->band_size_dense_dp) ? C potrf_hsdtrsm(n, k)                                              [ type_remote = DOUBLE ]
-         <- (n-k < params_tlr->band_size_dense_dp && m-n >= params_tlr->band_size_dense_dp && !convert_at_sender) ? C potrf_hsdtrsm(n, k)          [ type_remote = DOUBLE ]
-         <- (n-k < params_tlr->band_size_dense_dp && m-n >= params_tlr->band_size_dense_dp && convert_at_sender) ? C potrf_hsdtrsm_convert(n, k)       [ type_remote = SINGLE ]
-         <- C potrf_hsdtrsm(n, k)                                                                [ type_remote = SINGLE ]
+READ   B <- (n-k < params_tlr->band_size_dense_dp && m-n < params_tlr->band_size_dense_dp) ? C potrf_hsdtrsm(n, k)                                              [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+         <- (n-k < params_tlr->band_size_dense_dp && m-n >= params_tlr->band_size_dense_dp && !convert_at_sender) ? C potrf_hsdtrsm(n, k)          [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+         <- (n-k < params_tlr->band_size_dense_dp && m-n >= params_tlr->band_size_dense_dp && convert_at_sender) ? C potrf_hsdtrsm_convert(n, k)       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+         <- C potrf_hsdtrsm(n, k)                                                                [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
 
-RW    C <- (k == 0 && m-n < params_tlr->band_size_dense_dp)? A potrf_bind_A(m, n)                [ type_remote = DOUBLE ]
-        <- (k == 0 && m-n >= params_tlr->band_size_dense_dp)? A potrf_bind_A(m, n)               [ type_remote = SINGLE ]
-        <- (m-n < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, n, k-1)                    [ type_remote = DOUBLE ] 
-        <- (m-n < params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k-1)                    [ type_remote = SINGLE ] 
+RW    C <- (k == 0 && m-n < params_tlr->band_size_dense_dp)? A potrf_bind_A(m, n)                [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        <- (k == 0 && m-n >= params_tlr->band_size_dense_dp)? A potrf_bind_A(m, n)               [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        <- (m-n < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, n, k-1)                    [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ] 
+        <- (m-n < params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k-1)                    [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ] 
         /* type_remote, not type: "type" asks PaRSEC for a local reshape of the
          * incoming copy into the HALF layout, a typed copy of the FP32 tile into
          * a buffer half its size (MPI_ERR_TRUNCATE on every GPU run with a half
          * precision band). The tile stays FP32-sized; the GPU body converts it
          * in place for the FP16-accumulation modes. Its producer, the previous
          * update of the same tile, runs on the same rank. */
-        <- C potrf_hsdgemm(m, n, k-1)                                              [ type_remote = HALF ] 
-        -> (n == k+1 && m-n < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, n)             [ type_remote = DOUBLE ]
-        -> (n == k+1 && m-n >= params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, n)            [ type_remote = SINGLE ]
-        -> (n != k+1 && m-n < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, n, k+1)        [ type_remote = DOUBLE ]
-        -> (n != k+1 && m-n >= params_tlr->band_size_dense_dp && m-n < params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k+1)             [ type_remote = SINGLE ]
-        -> (n != k+1 && m-n >= params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k+1)                                                     [ type_remote = HALF ]
+        <- C potrf_hsdgemm(m, n, k-1)                                              [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_HALF_ADT); %} ] 
+        -> (n == k+1 && m-n < params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, n)             [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> (n == k+1 && m-n >= params_tlr->band_size_dense_dp)? C potrf_hsdtrsm(m, n)            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> (n != k+1 && m-n < params_tlr->band_size_dense_dp)? C potrf_hsdgemm(m, n, k+1)        [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_DOUBLE_ADT); %} ]
+        -> (n != k+1 && m-n >= params_tlr->band_size_dense_dp && m-n < params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k+1)             [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_SINGLE_ADT); %} ]
+        -> (n != k+1 && m-n >= params_tlr->band_size_dense_sp)? C potrf_hsdgemm(m, n, k+1)                                                     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_mp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_mp_band_HALF_ADT); %} ]
 
 CTL ctl1 -> (params_tlr->lookahead > 2 && m == k+2 && n == k+1)? ctl1 potrf_hsdtrsm(k+params_tlr->lookahead+1 .. descA->mt-1, k)
 

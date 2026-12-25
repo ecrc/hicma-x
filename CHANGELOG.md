@@ -51,6 +51,20 @@
   `potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2`,
   `gpu_runtime_shape_off_np2` and `potrf_mesh_rank0_np2` (tiles of rank 0).
 
+### JDF dependencies declared with `[shape = ...]`
+
+- PaRSEC deprecated the dependency keywords `type`, `type_remote`,
+  `layout_remote` and `count_remote`. The 491 dependency lines of 26 JDFs that
+  still used them now use `[shape = %{ ... %}]`, through four macros of
+  `hicma_parsec_internal.h` that say what each keyword said:
+  `HICMA_RECV_FIXED_SHAPE`, `HICMA_SEND_SHAPE`, `HICMA_SEND_COUNT_SHAPE` and
+  `HICMA_TASK_SHAPE`. The build no longer warns about them (58 warnings
+  before). Buffers, message types and the number of messages are the same, and
+  results do not change. The numbers PaRSEC gives to the outputs and arena
+  datatypes of a task class changed; they are internal to one build.
+- The unused `layout_remote` and `count_remote` of the write of a TRSM tile to
+  the matrix in `potrf_L_sparse_tlr_dp_general.jdf` are removed.
+
 ### Tiles of rank 0 in kinds 5, 8, 9 and 10 on several processes
 
 - These kinds forward each TRSM tile to the GEMMs of other processes in a

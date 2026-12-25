@@ -285,6 +285,40 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
 #define DENSE_HP    5  /**< Dense half precision (16-bit floating point) */
 #define DENSE_FP8   6  /**< Dense FP8 precision (8-bit floating point) */
 
+/* Shapes of the dependencies in the JDFs ([ shape = %{ ... %} ]), one macro per
+ * use of the keywords they replace. SPEC is the spec of the shape, ADT a pointer
+ * to an arena datatype. Write PARSEC_<jdf>_<NAME>_ADT in the JDF itself:
+ * parsec-ptgpp declares an arena datatype when it finds its name in the text of
+ * a shape, and it groups the dependencies of a flow whose shapes have the same
+ * text. */
+
+/* Input from another task, type_remote = ADT: one element of ADT, whatever the size of the message. */
+#define HICMA_RECV_FIXED_SHAPE(SPEC, ADT)                                    \
+    do {                                                                     \
+        parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                       \
+        parsec_dep_type_set_count(&(SPEC)->data, 1);                         \
+    } while(0)
+
+/* Output to another task, type_remote = ADT (no type: the task side has the arena of DEFAULT_ADT). */
+#define HICMA_SEND_SHAPE(SPEC, DEFAULT_ADT, ADT)                             \
+    do {                                                                     \
+        parsec_dep_type_set_arena(&(SPEC)->task, (DEFAULT_ADT)->arena);      \
+        parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                       \
+    } while(0)
+
+/* Output to another task, type_remote = ADT layout_remote = DATATYPE count_remote = COUNT (ADT is DEFAULT_ADT without type_remote). */
+#define HICMA_SEND_COUNT_SHAPE(SPEC, DEFAULT_ADT, ADT, DATATYPE, COUNT)      \
+    do {                                                                     \
+        parsec_dep_type_set_arena(&(SPEC)->task, (DEFAULT_ADT)->arena);      \
+        parsec_dep_type_set_arena(&(SPEC)->data, (ADT)->arena);              \
+        parsec_dep_type_set_datatype(&(SPEC)->data, (DATATYPE));             \
+        parsec_dep_type_set_count(&(SPEC)->data, (COUNT));                   \
+    } while(0)
+
+/* What the task is handed, type = ADT: a NEW buffer, a tile read from a collection, the NULL flows that declare ADT. */
+#define HICMA_TASK_SHAPE(SPEC, ADT)                                          \
+    parsec_dep_type_set_adt(&(SPEC)->task, (ADT))
+
 /* Shape of a tile that a task receives from another process and only reads, in
  * the JDFs: with --shape_auto 1 a buffer of the size of the message (PaRSEC's
  * [shape = AUTO]), otherwise one element of the arena datatype ADT, whatever the
@@ -302,8 +336,7 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
                 parsec_dep_type_set_count(&(SPEC)->data, 1);                 \
             }                                                                \
         } else {                                                             \
-            parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                   \
-            parsec_dep_type_set_count(&(SPEC)->data, 1);                     \
+            HICMA_RECV_FIXED_SHAPE(SPEC, ADT);                               \
         }                                                                    \
     } while(0)
 

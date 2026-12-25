@@ -196,9 +196,9 @@ k = 0 .. 0
 :descC(0, 0)
 
 // Parameters
-READ A1 <- NULL       [ type = FULL_SP ]
-READ A2 <- NULL       [ type = FULL_I8 ]
-READ A3 <- NULL       [ type = FULL_I32 ]
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_hamming_binary_FULL_SP_ADT); %} ]
+READ A2 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_hamming_binary_FULL_I8_ADT); %} ]
+READ A3 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_hamming_binary_FULL_I32_ADT); %} ]
 
 BODY
 {
@@ -227,8 +227,8 @@ m = 0 .. descA->nt-1
 : descA(k, m)
 
 READ A <- descA(k, m)
-       -> A GEMM(m, 0 .. m, k)            [ type_remote = FULL_I8 ] 
-       -> B GEMM(m .. descC->mt-1, m, k)  [ type_remote = FULL_I8 ]
+       -> A GEMM(m, 0 .. m, k)            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_hamming_binary_DEFAULT_ADT, PARSEC_hamming_binary_FULL_I8_ADT); %} ] 
+       -> B GEMM(m .. descC->mt-1, m, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_hamming_binary_DEFAULT_ADT, PARSEC_hamming_binary_FULL_I8_ADT); %} ]
 
 CTL ctla <- (k >= lookQ) ? ctla GEMM(m, 0 .. m, k-lookQ)
 CTL ctlb <- (k >= lookP) ? ctlb GEMM(m .. descC->mt-1, m, k-lookP)
@@ -269,7 +269,7 @@ n = 0 .. m
 : descC(m, n)
 
 READ C <- descC(m, n)
-       -> C GEMM(m, n, 0)      [ type_remote = FULL_I32 ]
+       -> C GEMM(m, n, 0)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_hamming_binary_DEFAULT_ADT, PARSEC_hamming_binary_FULL_I32_ADT); %} ]
 
 BODY
 {
@@ -313,14 +313,14 @@ k = 0 .. descA->mt-1
 : descC(m, n)
 
 // Parameters
-READ A <-  A READ_A(k, m)         [ type_remote = FULL_I8 ] 
+READ A <-  A READ_A(k, m)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_FULL_I8_ADT); %} ] 
 
-READ B <-  A READ_A(k, n)         [ type_remote = FULL_I8 ]
+READ B <-  A READ_A(k, n)         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_FULL_I8_ADT); %} ]
 
-RW   C <- (k == 0)             ? C READ_C(m, n)           [ type_remote = FULL_I32 ]  
-       <- (k != 0)             ? C GEMM( m, n, k-1 )      [ type_remote = FULL_I32 ]
+RW   C <- (k == 0)             ? C READ_C(m, n)           [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_FULL_I32_ADT); %} ]  
+       <- (k != 0)             ? C GEMM( m, n, k-1 )      [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_FULL_I32_ADT); %} ]
        -> (k == (descA->mt-1))? descC(m, n)
-       -> (k != (descA->mt-1)) ? C GEMM( m, n, k+1 )      [ type_remote = FULL_I32 ]
+       -> (k != (descA->mt-1)) ? C GEMM( m, n, k+1 )      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_hamming_binary_DEFAULT_ADT, PARSEC_hamming_binary_FULL_I32_ADT); %} ]
 
 CTL ctla -> (k < (descA->mt-lookQ)) ? ctla READ_A(k+lookQ, m)
 CTL ctlb -> (k < (descA->mt-lookP)) ? ctlb READ_A(k+lookP, n)

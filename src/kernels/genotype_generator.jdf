@@ -154,8 +154,8 @@ RW A <- descA(m, n)
      -> descA(m, n)        
 
 // Remote data types for different precision levels
-READ A1 <- NULL                       [ type_remote = FULL_SP ]  // Single precision remote data (float)
-READ A2 <- NULL                       [ type_remote = FULL_I8 ]  // 8-bit integer remote data (int8_t)
+READ A1 <- NULL                       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_genotype_generator_FULL_SP_ADT); %} ]  // Single precision remote data (float)
+READ A2 <- NULL                       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_genotype_generator_FULL_I8_ADT); %} ]  // 8-bit integer remote data (int8_t)
 
 BODY
 {
