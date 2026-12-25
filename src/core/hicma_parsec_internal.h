@@ -306,13 +306,19 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
         parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                       \
     } while(0)
 
-/* Output to another task, type_remote = ADT layout_remote = DATATYPE count_remote = COUNT (ADT is DEFAULT_ADT without type_remote). */
+/* Output to another task, type_remote = ADT layout_remote = DATATYPE count_remote = COUNT (ADT is DEFAULT_ADT without type_remote).
+ * Never an empty payload: a COUNT of 0, which a low-rank tile of rank 0 gives,
+ * is sent as one element of the tile's buffer. PaRSEC does not carry an empty
+ * payload: it asserts on one in a debug build, and the receiver does not find
+ * one at the end of an activation message and asks for a rendezvous that the
+ * sender never started. matrix_compress and Convert_d2s keep the buffer of a
+ * rank-0 tile non-empty. */
 #define HICMA_SEND_COUNT_SHAPE(SPEC, DEFAULT_ADT, ADT, DATATYPE, COUNT)      \
     do {                                                                     \
         parsec_dep_type_set_arena(&(SPEC)->task, (DEFAULT_ADT)->arena);      \
         parsec_dep_type_set_arena(&(SPEC)->data, (ADT)->arena);              \
         parsec_dep_type_set_datatype(&(SPEC)->data, (DATATYPE));             \
-        parsec_dep_type_set_count(&(SPEC)->data, (COUNT));                   \
+        parsec_dep_type_set_count(&(SPEC)->data, ((COUNT) > 0) ? (COUNT) : 1); \
     } while(0)
 
 /* What the task is handed, type = ADT: a NEW buffer, a tile read from a collection, the NULL flows that declare ADT. */
@@ -324,9 +330,10 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
  * [shape = AUTO]), otherwise one element of the arena datatype ADT, whatever the
  * size of the message (type_remote = ADT). AUTO is not allowed on RW flows,
  * whose tasks may need the full tile.
- * A low-rank tile of rank 0 is sent with a count of 0. A receive of nothing is a
- * control dependency for PaRSEC, which then takes the size of the next flow of
- * the message for this one: receive one byte (DEP_CTX->incoming_bytes is 0). */
+ * HICMA_SEND_COUNT_SHAPE never sends an empty payload. Should one arrive all
+ * the same: a receive of nothing is a control dependency for PaRSEC, which then
+ * takes the size of the next flow of the message for this one, so receive one
+ * byte (DEP_CTX->incoming_bytes is 0). */
 #define HICMA_RECV_SHAPE(SPEC, DEP_CTX, PARAMS, ADT)                         \
     do {                                                                     \
         if( (PARAMS)->shape_auto ) {                                         \
@@ -1074,13 +1081,8 @@ static inline int hicma_tile_trsm_bytes(const hicma_parsec_params_t *params, int
 {
     switch( params->decisions[hicma_tile_idx(params, m, k)] ) {
         case DENSE_DP:    return mb * mb * (int)sizeof(double);
-        /* A rank-0 tile has no U and V to send, but PaRSEC does not carry an
-         * empty payload: the receiver does not find one at the end of an
-         * activation message and asks for a rendezvous that the sender never
-         * started. potrf_dtrsm_send sends the tile alone, so send one byte of
-         * the buffer (matrix_compress and Convert_d2s keep it non-empty). */
-        case LOW_RANK_DP: return (rank > 0) ? mb * rank * 2 * (int)sizeof(double) : 1;
-        case LOW_RANK_SP: return (rank > 0) ? mb * rank * 2 * (int)sizeof(float) : 1;
+        case LOW_RANK_DP: return mb * rank * 2 * (int)sizeof(double);
+        case LOW_RANK_SP: return mb * rank * 2 * (int)sizeof(float);
         default:          return mb * mb * (int)sizeof(float);
     }
 }

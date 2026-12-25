@@ -65,17 +65,22 @@
 - The unused `layout_remote` and `count_remote` of the write of a TRSM tile to
   the matrix in `potrf_L_sparse_tlr_dp_general.jdf` are removed.
 
-### Tiles of rank 0 in kinds 5, 8, 9 and 10 on several processes
+### Tiles of rank 0 on several processes
 
-- These kinds forward each TRSM tile to the GEMMs of other processes in a
-  message of its own (`potrf_dtrsm_send`), and a tile of rank 0 made that
-  message empty. PaRSEC does not unpack an empty payload at the end of a
-  message: the receiver asked for data the sender had not kept, and the run
-  ended with `MPI_ERR_TRUNCATE`, a segmentation fault or a hang (kind 5, two
-  and four processes). Such a tile is now sent as one byte, and its buffer is
-  never empty. One process and the other kinds were not affected: there the
-  rank follows the tile in the same message. New CTest and `test_CI.sh` case
-  `potrf_mesh_rank0_k5_np2`.
+- A low-rank tile of rank 0 was sent as an empty message, which PaRSEC does
+  not carry. No kind sends one any more: such a tile travels as one element
+  of its buffer (one byte, or one double in kind 2 and the sparse kinds), and
+  its buffer is never empty (`HICMA_SEND_COUNT_SHAPE`).
+- Kinds 5, 8, 9 and 10 forward each TRSM tile to the GEMMs of other processes
+  in a message of its own (`potrf_dtrsm_send`). PaRSEC does not unpack an
+  empty payload at the end of a message: the receiver asked for data the
+  sender had not kept, and the run ended with `MPI_ERR_TRUNCATE`, a
+  segmentation fault or a hang (kind 5, two and four processes). New CTest
+  and `test_CI.sh` case `potrf_mesh_rank0_k5_np2`.
+- Elsewhere the rank follows the tile in the same message, which a Release
+  build of PaRSEC delivered. A Debug build of the current PaRSEC stopped on
+  an assertion instead: kinds 1 and 2 on two and four processes
+  (`potrf_mesh_rank0_np2`), kinds 5, 8 and 10 on four.
 
 ### `testing_KRR`: no abort in the GPU warm-up
 
