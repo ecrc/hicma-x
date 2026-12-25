@@ -11,7 +11,10 @@
   (`device_shift_completion`). HiCMA-X turns that off, unless
   `PARSEC_MCA_device_shift_completion` is set: with it, two ranks that send from
   GPU memory while the GPU evicts tiles gave wrong factors in about a third of
-  the runs of one test (every tile dense, N = 24576; ICLDisco/parsec#937).
+  the runs of one test (kind 5, every tile dense, N = 24576). Kind 1 and
+  DPLASMA's `dpotrf` gave exact factors in the same setting. The cause is not
+  known; ICLDisco/parsec#937 reports wrong results with this completion in
+  another test.
 - PaRSEC no longer pins the memory of a matrix when a taskpool starts, and a
   taskpool does not use a GPU at all if one of its matrices is in memory not
   registered with it (ICLDisco/parsec#950). HiCMA-X pins its pageable

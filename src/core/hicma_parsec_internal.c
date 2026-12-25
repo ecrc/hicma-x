@@ -1342,8 +1342,12 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 	 * ICLDisco/parsec aaead885e. With that, two ranks that send from GPU memory
 	 * while the GPU evicts gave wrong factors in 7 of 22 runs (N = 24576, every
 	 * tile dense, 400 memory blocks), and in none with the completion on the
-	 * device's manager thread (see ICLDisco/parsec#937). Keep the latter
-	 * unless the user chose. */
+	 * device's manager thread. Seen with kind 5 only, whose potrf_dtrsm_send
+	 * and potrf_dpotrf_send forward to other ranks a tile they only read: kind
+	 * 1 and DPLASMA's dpotrf gave exact factors in the same setting. The cause
+	 * is not known (ICLDisco/parsec#937 reports wrong results with this
+	 * completion in another test). Keep the manager thread unless the user
+	 * chose. */
 	if( NULL == getenv("PARSEC_MCA_device_shift_completion") )
 		parsec_setenv_mca_param( "device_shift_completion", "0", &environ );
 #endif
