@@ -58,6 +58,14 @@ static void *tile_ptr(parsec_tiled_matrix_t *A, int m, int n)
     return parsec_data_copy_get_ptr(parsec_data_get_copy(d, 0));
 }
 
+/* A symmetric descriptor stores one triangle only, and asking it for a tile of
+ * the other one is an error (an assertion in a debug build of PaRSEC) */
+static int stored(parsec_tiled_matrix_t *A, int m, int n)
+{
+    if( !(A->dtype & parsec_matrix_sym_block_cyclic_type) ) return 1;
+    return (PARSEC_MATRIX_LOWER == ((parsec_matrix_sym_block_cyclic_t *)A)->uplo) ? (n <= m) : (m <= n);
+}
+
 /* Visit every element of every tile this process owns: global (i, j), its
  * index in the tile and in the local LAPACK buffer, and whether the tile is
  * part of a lower copy */
@@ -70,6 +78,7 @@ static int visit(parsec_tiled_matrix_t *A, int P, int Q, int lower, void *buf,
     int errors = 0;
     for(int m = 0; m < A->mt; m++)
         for(int n = 0; n < A->nt; n++) {
+            if( !stored(A, m, n) ) continue;
             if( A->super.rank_of(&A->super, m, n) != (uint32_t)A->super.myrank ) continue;
             if( NULL == A->super.data_of(&A->super, m, n) ) continue;
             int tempmm = (m == A->mt-1) ? A->m - m * A->mb : A->mb;

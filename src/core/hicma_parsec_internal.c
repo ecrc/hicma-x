@@ -382,6 +382,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"operand_cache", "GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host)", 0, &params->operand_cache},
         {"flush_subnormals", "CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected", 0, &params->flush_subnormals},
         {"arena_pinned_memory", "PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off; default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing a GPU 6% slower)", 3, &params->arena_pinned_memory},
+        {"shape_auto", "Buffers of the tiles that GEMM, SYRK and TRMM tasks receive from other processes and only read: 1 (default) the size of the message ([shape = AUTO] in the JDFs), 0 the size of the declared tile type (maxrank for a low-rank tile). Results do not depend on it", 0, &params->shape_auto},
         {"adaptive_maxrank", "In -D 6, adaptively set the maxrank used in Cholesky based on the generation", 0, &params->adaptive_maxrank},
         {"kind_of_cholesky", "Cholesky type", 0, &params->kind_of_cholesky},
         {"mesh_file", "Path to mesh file", 2, &params->mesh_file},
@@ -836,6 +837,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->fp_env_saved = 0;
     // TODO: Need to test the overhead and restructure memory allocation strategy
     params->adaptive_memory = 0;            // Enable adaptive memory allocation per tile (1=enabled, 0=disabled)
+    params->shape_auto = 1;                  // Received operand tiles: buffers of the size sent
     params->arena_pinned_memory = -1;        // Pinned arena buffers: -1 automatic (hicma_parsec_setup_parsec)
     params->lookahead = -1;                 // Lookahead depth (auto-tuned based on band_size_dense)
     params->trmm_window = -1;               // TRMM soft A-panel lookahead (-1 = topology-aware automatic value)
@@ -964,48 +966,6 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     parsec_setenv_mca_param( "device_hip_enabled", value, &environ );
 #endif
     free(value);
-
-#if defined(PARSEC_MPI_IS_GPU_AWARE)
-    /* With a GPU-aware MPI, PaRSEC receives remote data straight into GPU
-     * memory when the successor's task class has a GPU body. The GPU bodies
-     * here return PARSEC_HOOK_RETURN_NEXT for low-rank tiles and run the CPU
-     * body instead, which would then read a copy that exists only on the GPU
-     * (garbage in the low-rank GEMMs and crashes with band_size_dense > 1 on
-     * several ranks). Keep sending from GPU memory (2) but receive in host
-     * memory, unless the user chose a value. */
-    if( NULL == getenv("PARSEC_MCA_mpi_gpu_aware") ) {
-        /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1
-         * and its GTL library linked; otherwise its intra-node copy of a GPU
-         * buffer aborts (process_vm_readv: Bad address) at the first transfer
-         * of a multi-rank GPU run on Frontier. Keep every transfer in host
-         * memory there. */
-        /* Elsewhere, ask the library: an Open MPI without ROCm support over a
-         * UCX without it (histamine) treats a HIP pointer as host memory, and
-         * the InfiniBand registration of the first tile sent from a GPU fails
-         * (ibv_reg_mr: Bad address) and aborts the rank. */
-        char gpu_aware[] = "2";
-        const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
-        char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
-        int mpi_lib_len = 0;
-        if( MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH") ) {
-            if( NULL == mpich_gpu || 0 != strcmp(mpich_gpu, "1") )
-                gpu_aware[0] = '0';
-        } else if( 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
-            gpu_aware[0] = '0';
-            if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 )
-                fprintf(stderr, YEL "The MPI library does not read GPU memory: remote transfers go through host memory\n" RESET);
-        }
-        parsec_setenv_mca_param( "mpi_gpu_aware", gpu_aware, &environ );
-    } else if( 0 != strcmp(getenv("PARSEC_MCA_mpi_gpu_aware"), "0") && 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
-        /* The user asked for transfers in GPU memory, on which such an MPI
-         * library aborts (see above): move them through host memory. The
-         * CTest case gpu_runtime_np2_gpurecv is skipped on this message. */
-        if( 0 == params->rank )
-            fprintf(stderr, YEL "PARSEC_MCA_mpi_gpu_aware=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using 0\n" RESET,
-                    getenv("PARSEC_MCA_mpi_gpu_aware"));
-        parsec_setenv_mca_param( "mpi_gpu_aware", "0", &environ );
-    }
-#endif
 
     // Enable GPU debugging output if verbose mode is enabled
     if(params->gpus > 0 && params->verbose > 5) {
@@ -1283,6 +1243,77 @@ static void hicma_parsec_fp_env_restore(hicma_parsec_params_t *params)
     params->fp_env_changed = 0;
 }
 
+#if defined(PARSEC_MPI_IS_GPU_AWARE)
+/* Which memory PaRSEC may hand to MPI (runtime_comm_use_device_types, read by
+ * parsec_init). It is one choice for sending and receiving: unset, MPI sends
+ * from and receives into GPU memory when the library can; ^gpu keeps every
+ * transfer in host memory.
+ *
+ * GPU memory is used only when every tile is dense, so that every task runs on
+ * a GPU. A tile outside the dense band is low rank: the GPU chores decline it
+ * and the CPU body runs, and a remote operand received into GPU memory is then
+ * on a GPU only. PaRSEC writes such a copy back to the host before the CPU body
+ * runs, but on two ranks with --band_dense 2 that write-back never happened and
+ * the factorization stopped at k = 0, so those runs keep transfers in host
+ * memory. The dense band is final only after hicma_parsec_params_check, and
+ * --auto_band chooses it after parsec_init, hence the call from here.
+ *
+ * A user setting of runtime_comm_use_device_types or of the older
+ * mpi_gpu_aware=0 (which still means ^gpu) is kept, unless it asks for GPU
+ * memory from an MPI library that does not read it. PaRSEC ignores every other
+ * value of mpi_gpu_aware, so such a value is no choice and the rule applies:
+ * taken as one, the old default mpi_gpu_aware=2 left low-rank runs with
+ * receives in GPU memory, and they stopped at k = 0. */
+static void hicma_parsec_comm_device_types(const hicma_parsec_params_t *params)
+{
+    const char *user_types = getenv("PARSEC_MCA_runtime_comm_use_device_types");
+    const char *user_legacy = getenv("PARSEC_MCA_mpi_gpu_aware");
+    /* PaRSEC reads the old parameter with strtol and honors only 0 */
+    if( NULL != user_legacy && 0 != strtol(user_legacy, NULL, 0) )
+        user_legacy = NULL;
+    const int user_host_only = (NULL != user_types && 0 == strcmp(user_types, "^gpu"))
+                               || (NULL == user_types && NULL != user_legacy);
+    const int all_dense = params->band_size_dense >= params->NT && !params->auto_band;
+
+    /* Cray MPICH moves GPU memory only with MPICH_GPU_SUPPORT_ENABLED=1 and its
+     * GTL library linked; otherwise its intra-node copy of a GPU buffer aborts
+     * (process_vm_readv: Bad address) at the first transfer of a multi-rank GPU
+     * run on Frontier. Elsewhere, ask the library: an Open MPI without ROCm
+     * support over a UCX without it (histamine) treats a HIP pointer as host
+     * memory, and the InfiniBand registration of the first tile sent from a GPU
+     * fails (ibv_reg_mr: Bad address) and aborts the rank. */
+    int reads_gpu = 1;
+    char mpi_lib[MPI_MAX_LIBRARY_VERSION_STRING];
+    int mpi_lib_len = 0;
+    if( MPI_SUCCESS == MPI_Get_library_version(mpi_lib, &mpi_lib_len) && NULL != strstr(mpi_lib, "CRAY MPICH") ) {
+        const char *mpich_gpu = getenv("MPICH_GPU_SUPPORT_ENABLED");
+        reads_gpu = (NULL != mpich_gpu && 0 == strcmp(mpich_gpu, "1"));
+    } else if( 0 == hicma_parsec_mpi_reads_gpu_memory() ) {
+        reads_gpu = 0;
+    }
+
+    if( NULL != user_types || NULL != user_legacy ) {
+        if( !reads_gpu && !user_host_only ) {
+            /* The CTest case gpu_runtime_np2_gpurecv is skipped on this message */
+            if( 0 == params->rank )
+                fprintf(stderr, YEL "PARSEC_MCA_runtime_comm_use_device_types=%s asks for transfers in GPU memory, but the MPI library does not read GPU memory: using ^gpu\n" RESET,
+                        user_types);
+            parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+        }
+        return;
+    }
+    if( !reads_gpu ) {
+        if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 )
+            fprintf(stderr, YEL "The MPI library does not read GPU memory: remote transfers go through host memory\n" RESET);
+        parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+    } else if( !all_dense ) {
+        if( 0 == params->rank && params->gpus > 0 && params->nodes > 1 && params->verbose )
+            fprintf(stderr, YEL "Low-rank tiles run on the CPU: remote transfers go through host memory\n" RESET);
+        parsec_setenv_mca_param( "runtime_comm_use_device_types", "^gpu", &environ );
+    }
+}
+#endif
+
 parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_params_t * params)
 {
 	// Set verbose flag for rank 0 only (avoid duplicate output in parallel execution)
@@ -1306,6 +1337,26 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
 
 	// CPU threads flush subnormals (--flush_subnormals): the workers inherit it from this thread
 	hicma_parsec_fp_env_flush(params);
+
+#if defined(PARSEC_MPI_IS_GPU_AWARE)
+	// Memory PaRSEC may hand to MPI, now that the dense band is final
+	hicma_parsec_comm_device_types(params);
+#endif
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+	/* PaRSEC completes GPU tasks on worker threads by default since
+	 * ICLDisco/parsec aaead885e. With that, two ranks that send from GPU memory
+	 * while the GPU evicts gave wrong factors in 7 of 22 runs (N = 24576, every
+	 * tile dense, 400 memory blocks), and in none with the completion on the
+	 * device's manager thread. Seen with kind 5 only, whose potrf_dtrsm_send
+	 * and potrf_dpotrf_send forward to other ranks a tile they only read: kind
+	 * 1 and DPLASMA's dpotrf gave exact factors in the same setting. The cause
+	 * is not known (ICLDisco/parsec#937 reports wrong results with this
+	 * completion in another test). Keep the manager thread unless the user
+	 * chose. */
+	if( NULL == getenv("PARSEC_MCA_device_shift_completion") )
+		parsec_setenv_mca_param( "device_shift_completion", "0", &environ );
+#endif
 
 	// Initialize PaRSEC runtime with specified number of cores
 	parsec_context_t* ctx = parsec_init(params->cores,
@@ -1978,7 +2029,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
         printf("nodes=%d P=%d Q=%d cores=%d nb_gpus= %d gpu_type= %d verbose= %d\n", params->nodes, params->P, params->Q, params->cores, params->gpus, params->gpu_type, params->verbose);
         printf("kind_of_problem=%d %s\n", params->kind_of_problem, str_problem[params->kind_of_problem]);
         printf("fixedacc=%.1e add_diag=%g fixed_rk=%d wave_k=%g\n", params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
-        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory);
+        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d shape_auto= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory, params->shape_auto);
         printf("band_size_dist= %d band_size_dense_dp:%d band_size_dense_sp:%d band_size_dense_hp: %d band_size_dense: %d band_size_low_rank_dp:%d NT= %d band_p= %d\n", params->band_size_dist, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_dense_hp, params->band_size_dense, params->band_size_low_rank_dp, params->NT, params->band_p);
         printf("band_size_auto_tuning_termination= %lf band_size_dense_gpu_memory_max= %d exe_file_path= %s\n", params->band_size_auto_tuning_termination, params->band_size_dense_gpu_memory_max, params->exe_file_path);
         printf("max_rank=%d gen=%d comp=%d\n", params->maxrank, params->genmaxrank, params->compmaxrank);
@@ -2827,18 +2878,8 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
                 (size_t)data->dcAd.super.bsiz *
                 (size_t)parsec_datadist_getsizeoftype(data->dcAd.super.mtype);
         data->dcAd.mat = parsec_data_allocate(allocate_size);
-        // Register memory in advance
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* Pin the whole matrix once for the GPU transfers; if that fails (or
-         * no GPU is used) PaRSEC keeps its own lazy per-tile registration */
-        params->dcAd_host_registered = 0;
-        if( params->gpus > 0 && cudaSuccess == cudaHostRegister(data->dcAd.mat, allocate_size, cudaHostRegisterDefault) ) {
-            data->dcAd.super.super.register_memory = NULL;
-            data->dcAd.super.super.unregister_memory = NULL;
-            params->dcAd_host_registered = 1;
-        }
-#endif
-        
+        /* Pin the whole matrix once for the GPU transfers */
+        hicma_parsec_register_host_memory(&data->dcAd.super.super);
 #endif
 
         // Allocate memory for matrix copy if needed for prediction/checking
@@ -2847,6 +2888,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
                 (size_t)data->dcAcpy.super.bsiz *
                 (size_t)parsec_datadist_getsizeoftype(data->dcAcpy.super.mtype));
         parsec_data_collection_set_key(&data->dcAcpy.super.super, "dcAcpy");
+        hicma_parsec_register_host_memory(&data->dcAcpy.super.super);
 #endif
 
         // Notify user about dense memory allocation strategy
@@ -2946,6 +2988,8 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcFake.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcFake.super.mtype));
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcFake, "dcFake");
+    /* It only places tasks on ranks: no GPU task moves it */
+    hicma_parsec_no_host_registration((parsec_data_collection_t*)&data->dcFake);
 
     /* Init two_dim_block_cyclic_band_t structure */
     if( (auto_band || band_size_dense > 1) && NOT_SPARSE == sparse && band_size_dist ) {
@@ -2966,6 +3010,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcB.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcB.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcB, "dcB");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcB);
 
     parsec_matrix_block_cyclic_init(&data->dcX, PARSEC_MATRIX_FLOAT, PARSEC_MATRIX_TILE,
             rank, NB, RHS, N, RHS, 0, 0,
@@ -2974,6 +3019,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcX.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcX.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcX, "dcX");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcX);
 
     parsec_matrix_block_cyclic_init(&data->dcP, PARSEC_MATRIX_FLOAT, PARSEC_MATRIX_TILE,
             rank, NB, RHS, N, RHS, 0, 0,
@@ -2982,6 +3028,7 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
             (size_t)data->dcP.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(data->dcP.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&data->dcP, "dcP");
+    hicma_parsec_register_host_memory((parsec_data_collection_t*)&data->dcP);
 
 #endif
 
@@ -3378,12 +3425,15 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
 
 #if GENOMICS
     /* phenotype, X, prediction */
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcB);
     parsec_data_free(data->dcB.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcB);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcX);
     parsec_data_free(data->dcX.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcX);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcP);
     parsec_data_free(data->dcP.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcP);
 
@@ -3404,6 +3454,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcA1);
 
         /* dcA0 */
+        hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&data->dcA0);
         parsec_data_free(data->dcA0.mat);
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcA0);
     }
@@ -3483,10 +3534,7 @@ void hicma_parsec_memory_flush_choleksy( parsec_context_t *parsec,
 #if GENOMICS
         parsec_memory_free_tile(parsec, (parsec_tiled_matrix_t*)&data->dcAd, params, 1);
 #else
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        if( params->dcAd_host_registered ) cudaHostUnregister(data->dcAd.mat);
-        params->dcAd_host_registered = 0;
-#endif
+        hicma_parsec_unregister_host_memory(&data->dcAd.super.super);
         /*
          * This branch allocated one contiguous dcAd.mat slab. Tile pointers are
          * offsets into that slab, so they must not be freed individually.
@@ -3496,6 +3544,7 @@ void hicma_parsec_memory_flush_choleksy( parsec_context_t *parsec,
         data->dcAd.mat = NULL;
 #endif
 #if PREDICTION || CHECKSOLVE
+        hicma_parsec_unregister_host_memory(&data->dcAcpy.super.super);
         parsec_data_free(data->dcAcpy.mat);
         parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&data->dcAcpy);
 #endif

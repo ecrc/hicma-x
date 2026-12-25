@@ -59,8 +59,8 @@ n = 0 .. desc_f_data->lnt-1
 
 : desc_f_data(0, n)
 
-READ f_data    <- desc_f_data(0, n)         [ type = f_data ] 
-READ f_spatial <- desc_f_spatial(0, n)      [ type = f_spatial ] 
+READ f_data    <- desc_f_data(0, n)         [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_climate_emulator_mse_f_data_ADT); %} ] 
+READ f_spatial <- desc_f_spatial(0, n)      [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_climate_emulator_mse_f_spatial_ADT); %} ] 
 
 BODY
 {

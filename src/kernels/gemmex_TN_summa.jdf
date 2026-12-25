@@ -103,7 +103,7 @@ k = 0 .. 0
 :descC(0, 0)
 
 // Parameters
-READ A1 <- NULL       [ type = FULL_I8 ]
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
 
 BODY
 {
@@ -121,7 +121,7 @@ m = 0 .. descA->nt-1
 : descA(k, m)
 
 READ A <- descA(k, m) 
-       -> A RING_A(k, m, k%Q) /* dep OUT: rely on datacopy dtt for sending */  [type_remote=FULL_I8]
+       -> A RING_A(k, m, k%Q) /* dep OUT: rely on datacopy dtt for sending */  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
 BODY
 {
     printlog("rank %u <- A(%d,%d)\n", ((parsec_data_collection_t*)descA)->myrank, k, m);
@@ -154,9 +154,9 @@ nextq = (q+1)%Q       // Next process in ring
 : Cdist(m, q)
 
 // SUMMA ring communication pattern for matrix A
-READ A <- (k%Q == q) ? A READ_A(k, m) : A RING_A(k, m, prevq) [type_remote=FULL_I8]
-       -> A GEMM(m, q .. descC->nt-1 .. Q, k)                 [type_remote=FULL_I8]
-       -> (nextq != (k%Q)) ? A RING_A(k, m, nextq)            [type_remote=FULL_I8]
+READ A <- (k%Q == q) ? A READ_A(k, m) : A RING_A(k, m, prevq) [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
+       -> A GEMM(m, q .. descC->nt-1 .. Q, k)                 [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
+       -> (nextq != (k%Q)) ? A RING_A(k, m, nextq)            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
 
 // Control flow for lookahead optimization
 CTL ctla <- (k >= lookQ) ? ctla GEMM(m, q .. descC->nt-1 .. Q, k-lookQ)
@@ -214,9 +214,9 @@ nextp = (p+1)%P       // Next process in ring
 : Cdist(p, n)
 
 // SUMMA ring communication pattern for matrix B
-READ B <- (k%P == p) ? B READ_B(k, n) : B RING_B(k, n, prevp) [type_remote=FULL_I8]
-       -> B GEMM(p .. descC->mt-1 .. P, n, k)               [type_remote=FULL_I8]
-       -> (nextp != (k%P)) ? B RING_B(k, n, nextp)          [type_remote=FULL_I8]
+READ B <- (k%P == p) ? B READ_B(k, n) : B RING_B(k, n, prevp) [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
+       -> B GEMM(p .. descC->mt-1 .. P, n, k)               [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
+       -> (nextp != (k%P)) ? B RING_B(k, n, nextp)          [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]
 
 // Control flow for lookahead optimization
 CTL ctlb <- (k >= lookP) ? ctlb GEMM(p .. descC->mt-1 .. P, n, k-lookP)
@@ -240,7 +240,7 @@ n = 0 .. descC->nt-1
 : descC(m, n)
 
 READ C <- descC(m, n)
-       -> C GEMM(m, n, 0)      [ type_remote = FULL_SP ]
+       -> C GEMM(m, n, 0)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_gemmex_TN_summa_DEFAULT_ADT, PARSEC_gemmex_TN_summa_FULL_SP_ADT); %} ]
 
 BODY
 {
@@ -272,8 +272,8 @@ k = 0 .. descA->mt-1  // Reduction dimension (inner product dimension)
 : descC(m, n)
 
 // SUMMA data dependencies - read from ring communication tasks
-READ A <- A RING_A(k, m, n%Q)                         [type_remote=FULL_I8]  // Read A from horizontal ring
-READ B <- B RING_B(k, n, m%P)                         [type_remote=FULL_I8]  // Read B from vertical ring
+READ A <- A RING_A(k, m, n%Q)                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]  // Read A from horizontal ring
+READ B <- B RING_B(k, n, m%P)                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_gemmex_TN_summa_FULL_I8_ADT); %} ]  // Read B from vertical ring
 
 // Read-Write dependencies for accumulation pattern
 RW   C <- (k == 0)             ? C READ_C(m, n)         // First iteration: read initial C

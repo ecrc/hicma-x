@@ -381,11 +381,11 @@ int main(int argc, char **argv)
         abort();
     }
 
+    /* B is pinned below, or pageable if the user asked for that */
+    hicma_parsec_no_host_registration(&dcB.super.super);
     int B_memory_registered = 0;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if (pinned_memory && params.gpus > 0) {
-        dcB.super.super.register_memory = NULL;
-        dcB.super.super.unregister_memory = NULL;
         if (cudaSuccess != cudaHostRegister(
                     dcB.mat, B_allocate_size, cudaHostRegisterDefault)) {
             fprintf(stderr, "Unable to register the contiguous B allocation\n");

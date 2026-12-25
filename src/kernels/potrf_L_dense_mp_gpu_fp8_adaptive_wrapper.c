@@ -47,7 +47,7 @@
  * collection (local TRSM output) are skipped: TRSM already sets their count.
  *
  * The record is read on the host, from a host copy that holds it
- * (hicma_norm_meta_from_host). With mpi_gpu_aware receiving in GPU memory, a
+ * (hicma_norm_meta_from_host). With MPI receiving in GPU memory, a
  * record that PaRSEC does not carry in the activation message (it does for
  * the default runtime_comm_short_limit) arrives in GPU memory only; reading
  * it through its pointer here would dereference GPU memory on the host. The

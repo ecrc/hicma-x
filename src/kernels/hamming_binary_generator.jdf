@@ -91,8 +91,8 @@ n = 0 .. descA->nt-1
 RW A <- descA(m, n)              
      -> descA(m, n)        
 
-READ A1 <- NULL                       [ type_remote = FULL_SP ]
-READ A2 <- NULL                       [ type_remote = FULL_I8 ]
+READ A1 <- NULL                       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_generator_FULL_SP_ADT); %} ]
+READ A2 <- NULL                       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_hamming_binary_generator_FULL_I8_ADT); %} ]
 
 BODY
 {

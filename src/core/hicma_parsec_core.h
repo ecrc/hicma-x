@@ -60,6 +60,31 @@ void hicma_parsec_core_memory_allocation(void **A, size_t nb_elements, char *all
 void hicma_parsec_core_memory_free(void *A);
 
 /**
+ * @brief Pin the host memory of a matrix stored in one allocation (mat) for GPU transfers
+ *
+ * PaRSEC no longer pins it when a taskpool starts, and a PTG taskpool does not
+ * use a GPU at all if one of its matrices is in memory that is not registered
+ * with it. Call this after the allocation, before the first taskpool that may
+ * use a GPU. If the pinning fails the matrix stays pageable, and the GPUs are
+ * used all the same. Does nothing without a GPU or without one allocation.
+ */
+void hicma_parsec_register_host_memory(parsec_data_collection_t *dc);
+
+/**
+ * @brief Undo hicma_parsec_register_host_memory
+ *
+ * Call it before freeing the memory, once the taskpools are destroyed.
+ */
+void hicma_parsec_unregister_host_memory(parsec_data_collection_t *dc);
+
+/**
+ * @brief Keep PaRSEC from asking for a registration of this matrix
+ *
+ * For memory that HiCMA-X pinned itself, or that no GPU task moves.
+ */
+void hicma_parsec_no_host_registration(parsec_data_collection_t *dc);
+
+/**
  * @brief Make every arena constructed from now on, those of DPLASMA's
  * taskpools included, allocate pinned host memory (pageable memory if that
  * fails; the free releases either): --arena_pinned_memory. No effect without
@@ -733,7 +758,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu(parsec_tiled_matrix_t* desc
  * Pins the host copy of copy->original as a reader for the read, and copies
  * the record only when that host copy is valid (not INVALID, no transfer in
  * flight) and has the version of `copy`. A record received in GPU memory
- * (mpi_gpu_aware with receives in GPU memory, and a record that PaRSEC does
+ * (MPI receiving in GPU memory, and a record that PaRSEC does
  * not carry in the activation message) has no such host copy.
  *
  * @param[in]  copy The data copy the caller reads (any device)

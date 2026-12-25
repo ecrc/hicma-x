@@ -97,10 +97,10 @@ n = 0 .. m            // Column index (0 to m, ensuring lower triangular structu
 
 // Data flow routing: direct matrix tiles to appropriate computational kernels based on position
 READ A <- descA(m, n)
-       -> (m == 0 && n == 0) ? T shpotrf_shpotrf(0)    [ type_remote = SINGLE ]  // First diagonal tile -> initial factorization
-       -> (m > 0  && n == 0) ? C shpotrf_strsm(m, 0)   [ type_remote = SINGLE ]  // First column tiles -> triangular solve
-       -> (m == n && n > 0) ? T shpotrf_ssyrk(0, m)    [ type_remote = SINGLE ]  // Diagonal tiles -> symmetric rank-k update
-       -> (m != n && n > 0) ? C shpotrf_sgemm(m, n, 0) [ type_remote = SINGLE ]  // Off-diagonal tiles -> matrix multiply
+       -> (m == 0 && n == 0) ? T shpotrf_shpotrf(0)    [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // First diagonal tile -> initial factorization
+       -> (m > 0  && n == 0) ? C shpotrf_strsm(m, 0)   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // First column tiles -> triangular solve
+       -> (m == n && n > 0) ? T shpotrf_ssyrk(0, m)    [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Diagonal tiles -> symmetric rank-k update
+       -> (m != n && n > 0) ? C shpotrf_sgemm(m, n, 0) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Off-diagonal tiles -> matrix multiply
 
 BODY
 {
@@ -133,8 +133,8 @@ k = 0 .. descA->mt-1  // Diagonal block index (0 to number of tile rows - 1)
 :descA(k, k)
 
 // Data dependencies and flow: diagonal blocks are the critical path
-RW T <- (k == 0) ? A shpotrf_bind_A(k, k) : T shpotrf_ssyrk(k-1, k)   [ type_remote = SINGLE ]  // Input: first block from matrix or previous syrk result
-     -> T shpotrf_strsm(k+1..descA->mt-1, k)                          [ type_remote = SINGLE ]  // Output: feeds triangular solve tasks for column k
+RW T <- (k == 0) ? A shpotrf_bind_A(k, k) : T shpotrf_ssyrk(k-1, k)   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Input: first block from matrix or previous syrk result
+     -> T shpotrf_strsm(k+1..descA->mt-1, k)                          [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds triangular solve tasks for column k
      -> descA(k, k)                                                      // Output: updates matrix diagonal block
 
 // Priority calculation: cubic priority ensures diagonal blocks are processed first (critical path)
@@ -174,12 +174,12 @@ k = 0 .. m-1          // Column index (diagonal block being used for solve)
 : descA(m, k)
 
 // Data dependencies: requires factorized diagonal block and input column tile
-READ  T <- T shpotrf_shpotrf(k)                                             [ type_remote = SINGLE ]  // Read factorized diagonal block L(k,k)
+READ  T <- T shpotrf_shpotrf(k)                                             [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Read factorized diagonal block L(k,k)
 
-RW    C <- (k == 0) ? A shpotrf_bind_A(m, k) : C shpotrf_sgemm(m, k, k-1)   [ type_remote = SINGLE ]  // Input: matrix tile or previous gemm result
-        -> A shpotrf_ssyrk(k, m)                                            [ type_remote = SINGLE ]  // Output: feeds symmetric rank-k update for diagonal
-        -> A shpotrf_sgemm(m, k+1..m-1, k)                                  [ type_remote = SINGLE ]  // Output: feeds subsequent gemm tasks in same row
-        -> B shpotrf_sgemm(m+1..descA->mt-1, m, k)                          [ type_remote = SINGLE ]  // Output: feeds gemm tasks in lower rows
+RW    C <- (k == 0) ? A shpotrf_bind_A(m, k) : C shpotrf_sgemm(m, k, k-1)   [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Input: matrix tile or previous gemm result
+        -> A shpotrf_ssyrk(k, m)                                            [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds symmetric rank-k update for diagonal
+        -> A shpotrf_sgemm(m, k+1..m-1, k)                                  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds subsequent gemm tasks in same row
+        -> B shpotrf_sgemm(m+1..descA->mt-1, m, k)                          [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds gemm tasks in lower rows
         -> descA(m, k)                                                        // Output: updates matrix tile
 
 // Control flow for lookahead and left-looking optimizations to reduce synchronization
@@ -234,10 +234,10 @@ m = k+1 .. descA->mt-1  // Target diagonal block index (k+1 to mt-1)
 : descA(m, m)
 
 // Data dependencies: requires updated column tile and current diagonal block
-READ  A <- C shpotrf_strsm(m, k)                                            [ type_remote = SINGLE ]  // Read updated column tile L(m,k) from triangular solve
+READ  A <- C shpotrf_strsm(m, k)                                            [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Read updated column tile L(m,k) from triangular solve
 
-RW    T <- (k == 0)   ? A shpotrf_bind_A(m, m) : T shpotrf_ssyrk(k-1, m)    [ type_remote = SINGLE ]  // Input: matrix diagonal or previous syrk result
-        -> (m == k+1) ? T shpotrf_shpotrf(m)  : T shpotrf_ssyrk(k+1, m)     [ type_remote = SINGLE ]  // Output: feeds next factorization or syrk
+RW    T <- (k == 0)   ? A shpotrf_bind_A(m, m) : T shpotrf_ssyrk(k-1, m)    [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Input: matrix diagonal or previous syrk result
+        -> (m == k+1) ? T shpotrf_shpotrf(m)  : T shpotrf_ssyrk(k+1, m)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds next factorization or syrk
 
 // Priority calculation: higher priority for diagonal blocks closer to main diagonal (critical path)
 ; (m >= (descA->mt - PRI_CHANGE)) ? (descA->mt - m) * (descA->mt - m) * (descA->mt - m) + 3 * (m - k) : PRI_MAX
@@ -293,11 +293,11 @@ n = k+1 .. m-1          // Target column index (k+1 to m-1, off-diagonal)
 : descA(m, n)
 
 // Data dependencies: requires two updated column tiles and current off-diagonal block
-READ  A <- C shpotrf_strsm(m, k)                                                [ type_remote = SINGLE ]  // Read updated column tile L(m,k) from triangular solve
-READ  B <- C shpotrf_strsm(n, k)                                                [ type_remote = SINGLE ]  // Read updated column tile L(n,k) from triangular solve
+READ  A <- C shpotrf_strsm(m, k)                                                [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Read updated column tile L(m,k) from triangular solve
+READ  B <- C shpotrf_strsm(n, k)                                                [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Read updated column tile L(n,k) from triangular solve
 
-RW    C <- (k == 0) ? A shpotrf_bind_A(m, n) : C shpotrf_sgemm(m, n, k-1)       [ type_remote = SINGLE ]  // Input: matrix tile or previous gemm result
-        -> (n == k+1) ? C shpotrf_strsm(m, n) : C shpotrf_sgemm(m, n, k+1)      [ type_remote = SINGLE ]  // Output: feeds triangular solve or next gemm
+RW    C <- (k == 0) ? A shpotrf_bind_A(m, n) : C shpotrf_sgemm(m, n, k-1)       [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Input: matrix tile or previous gemm result
+        -> (n == k+1) ? C shpotrf_strsm(m, n) : C shpotrf_sgemm(m, n, k+1)      [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_potrf_L_dense_sp_hp_band_DEFAULT_ADT, PARSEC_potrf_L_dense_sp_hp_band_SINGLE_ADT); %} ]  // Output: feeds triangular solve or next gemm
 
 // Control flow for lookahead and left-looking optimizations to reduce synchronization overhead
 CTL ctl1 -> (params_tlr->lookahead > 2 && m == k+2 && n == k+1)? ctl1 shpotrf_strsm(k+params_tlr->lookahead+1 .. descA->mt-1, k)  // Lookahead control for early trsm scheduling

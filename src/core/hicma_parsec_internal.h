@@ -285,6 +285,68 @@ extern "C" {  /**< Enable C linkage for C++ compatibility */
 #define DENSE_HP    5  /**< Dense half precision (16-bit floating point) */
 #define DENSE_FP8   6  /**< Dense FP8 precision (8-bit floating point) */
 
+/* Shapes of the dependencies in the JDFs ([ shape = %{ ... %} ]), one macro per
+ * use of the keywords they replace. SPEC is the spec of the shape, ADT a pointer
+ * to an arena datatype. Write PARSEC_<jdf>_<NAME>_ADT in the JDF itself:
+ * parsec-ptgpp declares an arena datatype when it finds its name in the text of
+ * a shape, and it groups the dependencies of a flow whose shapes have the same
+ * text. */
+
+/* Input from another task, type_remote = ADT: one element of ADT, whatever the size of the message. */
+#define HICMA_RECV_FIXED_SHAPE(SPEC, ADT)                                    \
+    do {                                                                     \
+        parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                       \
+        parsec_dep_type_set_count(&(SPEC)->data, 1);                         \
+    } while(0)
+
+/* Output to another task, type_remote = ADT (no type: the task side has the arena of DEFAULT_ADT). */
+#define HICMA_SEND_SHAPE(SPEC, DEFAULT_ADT, ADT)                             \
+    do {                                                                     \
+        parsec_dep_type_set_arena(&(SPEC)->task, (DEFAULT_ADT)->arena);      \
+        parsec_dep_type_set_adt(&(SPEC)->data, (ADT));                       \
+    } while(0)
+
+/* Output to another task, type_remote = ADT layout_remote = DATATYPE count_remote = COUNT (ADT is DEFAULT_ADT without type_remote).
+ * Never an empty payload: a COUNT of 0, which a low-rank tile of rank 0 gives,
+ * is sent as one element of the tile's buffer. PaRSEC does not carry an empty
+ * payload: it asserts on one in a debug build, and the receiver does not find
+ * one at the end of an activation message and asks for a rendezvous that the
+ * sender never started. matrix_compress and Convert_d2s keep the buffer of a
+ * rank-0 tile non-empty. */
+#define HICMA_SEND_COUNT_SHAPE(SPEC, DEFAULT_ADT, ADT, DATATYPE, COUNT)      \
+    do {                                                                     \
+        parsec_dep_type_set_arena(&(SPEC)->task, (DEFAULT_ADT)->arena);      \
+        parsec_dep_type_set_arena(&(SPEC)->data, (ADT)->arena);              \
+        parsec_dep_type_set_datatype(&(SPEC)->data, (DATATYPE));             \
+        parsec_dep_type_set_count(&(SPEC)->data, ((COUNT) > 0) ? (COUNT) : 1); \
+    } while(0)
+
+/* What the task is handed, type = ADT: a NEW buffer, a tile read from a collection, the NULL flows that declare ADT. */
+#define HICMA_TASK_SHAPE(SPEC, ADT)                                          \
+    parsec_dep_type_set_adt(&(SPEC)->task, (ADT))
+
+/* Shape of a tile that a task receives from another process and only reads, in
+ * the JDFs: with --shape_auto 1 a buffer of the size of the message (PaRSEC's
+ * [shape = AUTO]), otherwise one element of the arena datatype ADT, whatever the
+ * size of the message (type_remote = ADT). AUTO is not allowed on RW flows,
+ * whose tasks may need the full tile.
+ * HICMA_SEND_COUNT_SHAPE never sends an empty payload. Should one arrive all
+ * the same: a receive of nothing is a control dependency for PaRSEC, which then
+ * takes the size of the next flow of the message for this one, so receive one
+ * byte (DEP_CTX->incoming_bytes is 0). */
+#define HICMA_RECV_SHAPE(SPEC, DEP_CTX, PARAMS, ADT)                         \
+    do {                                                                     \
+        if( (PARAMS)->shape_auto ) {                                         \
+            parsec_dep_type_set_arena(&(SPEC)->data, PARSEC_ARENA_AUTO);     \
+            if( 0 == (DEP_CTX)->incoming_bytes ) {                           \
+                parsec_dep_type_set_datatype(&(SPEC)->data, parsec_datatype_int8_t); \
+                parsec_dep_type_set_count(&(SPEC)->data, 1);                 \
+            }                                                                \
+        } else {                                                             \
+            HICMA_RECV_FIXED_SHAPE(SPEC, ADT);                               \
+        }                                                                    \
+    } while(0)
+
 /* Matrix format checking macros - determine tile storage format */
 #define IS_DENSE(m, n) (                                 \
        DENSE_DP == params_tlr->decisions[n*params_tlr->NT+m] \
@@ -676,6 +738,7 @@ typedef struct hicma_parsec_params_s {
     int decision_fill;        /**< Static decisions: raise tiles to the precision of their strongest update (fill-in) */
     int adaptive_memory;      /**< Host memory of the dense tiles: 0=room for FP64 in every tile, allocated once; 1=FP32-sized buffers for the tiles the decisions store in FP32, replaced when a tile is written back in FP64 */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
+    int shape_auto;           /**< Receive the operand tiles of GEMM, SYRK and TRMM in buffers of the size sent ([shape = AUTO]): 1 on (default), 0 buffers of the declared tile type */
     int lookahead;            /**< Lookahead depth */
     int trmm_window;           /**< Soft TRMM A-panel lookahead; -1 is topology-aware, 0 is unbounded */
     int kind_of_problem;      /**< Type of problem being solved */
@@ -945,7 +1008,6 @@ typedef struct hicma_parsec_params_s {
                                       tiles (every tile dense: band_size_dense >= NT, no --auto_band,
                                       no --adaptive_memory); 0: in dcA. Set by hicma_parsec_data_init;
                                       read through hicma_parsec_matrix_A() */
-    int dcAd_host_registered;    /**< dcAd.mat was pinned with cudaHostRegister */
 
     /* ========================================================================
      * GPU configuration

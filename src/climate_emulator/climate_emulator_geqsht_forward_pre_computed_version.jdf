@@ -88,10 +88,10 @@ n = %{ return k*num_col; %} .. %{ return parsec_imin((k+1)*num_col-1, desc_f_dat
 : desc_f_data(0, n)
 
 READ flm   <- desc_flm(0, n)
-           -> flm task(n, k)         [ type_remote = flm ]
+           -> flm task(n, k)         [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_DEFAULT_ADT, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_flm_ADT); %} ]
 
 READ f_data <- desc_f_data(0, n)
-            -> f_data task(n, k)     [ type_remote = f_data ]
+            -> f_data task(n, k)     [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_DEFAULT_ADT, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_f_data_ADT); %} ]
 
 /* Control dependencies for batch processing:
  * Each batch waits for the previous batch to complete before proceeding
@@ -140,9 +140,9 @@ my_rank = %{ return desc_f_data->super.rank_of(&desc_f_data->super, 0, n); %}
 
 : desc_f_data(0, n)
 
-READ f_data <- f_data bind_gpu(n, k)                    [ type_remote = f_data ]
-RW flm    <- flm bind_gpu(n, k)                         [ type_remote = flm ]
-          -> flm task_flmT(0..desc_flmT->lmt-1, n, k)   [ type_remote = flm ]
+READ f_data <- f_data bind_gpu(n, k)                    [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_f_data_ADT); %} ]
+RW flm    <- flm bind_gpu(n, k)                         [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_flm_ADT); %} ]
+          -> flm task_flmT(0..desc_flmT->lmt-1, n, k)   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_DEFAULT_ADT, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_flm_ADT); %} ]
           -> desc_flm(0, n)
 
 /* Read pre-computed matrices from the appropriate rank */
@@ -209,7 +209,7 @@ n = %{ return k*num_col; %} .. %{ return parsec_imin((k+1)*num_col-1, desc_f_dat
 
 : desc_flmT(m, 0)
 
-READ flm <- flm task(n, k)           [ type_remote = flm ]
+READ flm <- flm task(n, k)           [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, PARSEC_climate_emulator_geqsht_forward_pre_computed_version_flm_ADT); %} ]
 
 READ flmT  <- desc_flmT(m, 0)
     //     -> desc_flmT(m, 0)   

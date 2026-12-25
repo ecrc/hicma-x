@@ -80,9 +80,9 @@ k = 0 .. 0
 :descA(0, 0)
 
 // Parameters - Define data types for different precision formats and operations
-READ A1 <- NULL       [ type = FULL_DP ]    /* Double precision full matrix data type - used for critical diagonal computations */
-READ A2 <- NULL       [ type = FULL_SP ]    /* Single precision full matrix data type - primary computation format */
-READ A3 <- NULL       [ type = FULL_HP ]    /* Half precision full matrix data type - memory-efficient storage */
+READ A1 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_trmm_mp_LLN_FULL_DP_ADT); %} ]    /* Double precision full matrix data type - used for critical diagonal computations */
+READ A2 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_trmm_mp_LLN_FULL_SP_ADT); %} ]    /* Single precision full matrix data type - primary computation format */
+READ A3 <- NULL       [ shape = %{ HICMA_TASK_SHAPE(spec, PARSEC_trmm_mp_LLN_FULL_HP_ADT); %} ]    /* Half precision full matrix data type - memory-efficient storage */
 
 BODY
 {
@@ -104,8 +104,8 @@ read_A(m, k) [profile = off]
   : descA((descB->mt-1)-m, k)
 
   READ  A    <- descA((descB->mt-1)-m, k)
-             -> (k == (descB->mt-1-m)) ? A dtrmm(m, 0..(descB->nt-1))    [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]; %} ]
-             -> (k != (descB->mt-1-m)) ? A dgemm(m, 0..(descB->nt-1), k) [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]; %} ]
+             -> (k == (descB->mt-1-m)) ? A dtrmm(m, 0..(descB->nt-1))    [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_trmm_mp_LLN_DEFAULT_ADT, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]); %} ]
+             -> (k != (descB->mt-1-m)) ? A dgemm(m, 0..(descB->nt-1), k) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_trmm_mp_LLN_DEFAULT_ADT, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]); %} ]
 
   /* Each C chain visits k = i-1, ..., 0, where i = descB->mt-1-m.
    * Leave the diagonal and the first trmm_window off-diagonal tiles ready;
@@ -151,9 +151,9 @@ read_B(n, k)
   : descB(k,n)
 
   READ  B    <- descB(k,n)
-             -> [ mm = 0 .. descB->mt-k-2 ] (%{ return !TRMM_READS_COPY(k, n, mm); %}) ? B dgemm(mm, n, k)  [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
-  WRITE Bop  <- NEW                                                                     [ type = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
-             -> [ mm = 0 .. descB->mt-k-2 ] (%{ return TRMM_READS_COPY(k, n, mm); %}) ? B dgemm(mm, n, k)   [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
+             -> [ mm = 0 .. descB->mt-k-2 ] (%{ return !TRMM_READS_COPY(k, n, mm); %}) ? B dgemm(mm, n, k)  [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_trmm_mp_LLN_DEFAULT_ADT, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
+  WRITE Bop  <- NEW                                                                     [ shape = %{ HICMA_TASK_SHAPE(spec, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
+             -> [ mm = 0 .. descB->mt-k-2 ] (%{ return TRMM_READS_COPY(k, n, mm); %}) ? B dgemm(mm, n, k)   [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_trmm_mp_LLN_DEFAULT_ADT, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
 
   /* Bop is write-only so that the GPU allocates it without a transfer; a
    * conditional NEW on a WRITE flow allocates nothing, so it is allocated for
@@ -217,9 +217,9 @@ dtrmm(m, n) [ flops = inline_c %{ return FLOPS_DTRMM(side, CLEAN_MB(descB, (desc
   /* Locality */
   : descB((descB->mt-1)-m,n)
 
-  READ  A    <- A read_A(m, descB->mt-1-m)                      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, (descB->mt-1)-m, descA->lmt)]; %} ]
+  READ  A    <- A read_A(m, descB->mt-1-m)                      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, (descB->mt-1)-m, descA->lmt)]); %} ]
   RW    B    <- descB((descB->mt-1)-m,n)
-             -> (m <  (descB->mt-1)) ? C dgemm(m, n, descB->mt-m-2) [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, (descB->mt-1)-m, n, descB->lmt)]; %} ]
+             -> (m <  (descB->mt-1)) ? C dgemm(m, n, descB->mt-m-2) [ shape = %{ HICMA_SEND_SHAPE(spec, PARSEC_trmm_mp_LLN_DEFAULT_ADT, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, (descB->mt-1)-m, n, descB->lmt)]); %} ]
              -> (m == (descB->mt-1)) ? descB((descB->mt-1)-m,n)
 
   /* Overwrite B(i,n) once its operand copy, if any, is made and every GEMM
@@ -308,13 +308,13 @@ dgemm(m, n, k) [ flops = inline_c %{ return FLOPS_DGEMM(CLEAN_MB(descB, (descB->
   /* Locality */
   : descB((descB->mt-1)-m,n)
 
-  READ  A    <- A read_A(m, k)                                      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]; %} ]
-  READ  B    <- (%{ return TRMM_READS_COPY(k, n, m); %}) ? Bop read_B(n, k)      [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
-             <- (%{ return !TRMM_READS_COPY(k, n, m); %}) ? B read_B(n, k)        [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]; %} ]
+  READ  A    <- A read_A(m, k)                                      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisions, (descB->mt-1)-m, k, descA->lmt)]); %} ]
+  READ  B    <- (%{ return TRMM_READS_COPY(k, n, m); %}) ? Bop read_B(n, k)      [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_operand_LLN(params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
+             <- (%{ return !TRMM_READS_COPY(k, n, m); %}) ? B read_B(n, k)        [ shape = %{ HICMA_RECV_SHAPE(spec, dep_ctx, params_tlr, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, k, n, descB->lmt)]); %} ]
   /* Consume the nearest preceding B row first, releasing its overwrite
    * dependency early so different output rows can progress concurrently.
    * Keep a single writer for C; descending k changes the summation order. */
-  RW    C    <- ((k+m) == (descB->mt-2)) ? B dtrmm(m, n)             [ type_remote = %{ return &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, (descB->mt-1)-m, n, descB->lmt)]; %} ]
+  RW    C    <- ((k+m) == (descB->mt-2)) ? B dtrmm(m, n)             [ shape = %{ HICMA_RECV_FIXED_SHAPE(spec, &__parsec_tp->super.arenas_datatypes[decision_datatype_tile_trmm_mp_LLN(params_tlr, params_tlr->decisionsB, (descB->mt-1)-m, n, descB->lmt)]); %} ]
              <- ((k+m) <  (descB->mt-2)) ? C dgemm(m, n, k+1)
              -> (k >  0) ? C dgemm(m, n, k-1)
              -> (k == 0) ? descB((descB->mt-1)-m,n)

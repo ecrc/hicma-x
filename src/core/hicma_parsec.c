@@ -1358,6 +1358,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             (size_t)C.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(C.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&C, "C");    
+    hicma_parsec_register_host_memory(&C.super.super);
 
     parsec_matrix_block_cyclic_init(&T, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
             rank, NB, NB, N, N, 0, 0,
@@ -1366,6 +1367,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             (size_t)T.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(T.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&T, "T"); 
+    hicma_parsec_register_host_memory(&T.super.super);
 
     parsec_matrix_block_cyclic_init(&A, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
             rank, ((SNP<NB)? SNP: NB), NB, SNP, N, 0, 0,
@@ -1375,6 +1377,7 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
             (size_t)A.super.bsiz *
             (size_t)parsec_datadist_getsizeoftype(A.super.mtype));   
     parsec_data_collection_set_key((parsec_data_collection_t*)&A, "A"); 
+    hicma_parsec_register_host_memory(&A.super.super);
     //printf("\nData sizes %d %d", A.super.llm, A.super.lln);
     
     
@@ -1484,12 +1487,15 @@ void hicma_kernal_matrix(parsec_context_t *parsec,
     //parsec_print_cm_sym(parsec, (parsec_tiled_matrix_t *)AA,  nodes, P, Q);
 
     /* Clean up temporary matrices to free memory */
+    hicma_parsec_unregister_host_memory(&C.super.super);
     parsec_data_free(C.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&C);
 
+    hicma_parsec_unregister_host_memory(&T.super.super);
     parsec_data_free(T.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&T);
 
+    hicma_parsec_unregister_host_memory(&A.super.super);
     parsec_data_free(A.mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)&A);
 

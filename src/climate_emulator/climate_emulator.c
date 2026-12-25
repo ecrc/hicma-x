@@ -99,50 +99,65 @@ void climate_emulator_fini(parsec_context_t *parsec,
 #endif
 
 #if !CLIMATE_EMULATOR_READ_FROM_FILE
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_f_data);
     parsec_data_free(gb->desc_f_data.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_f_data);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Et1);
     parsec_data_free(gb->desc_Et1.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Et1);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Et2);
     parsec_data_free(gb->desc_Et2.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Et2);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Ep);
     parsec_data_free(gb->desc_Ep.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Ep);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Slmn);
     parsec_data_free(gb->desc_Slmn.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Slmn);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Ie);
     parsec_data_free(gb->desc_Ie.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Ie);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Io);
     parsec_data_free(gb->desc_Io.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Io);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_P);
     parsec_data_free(gb->desc_P.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_P);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_D);
     parsec_data_free(gb->desc_D.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_D);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_flm);
     parsec_data_free(gb->desc_flm.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_flm);
 #endif
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_A);
     parsec_data_free(gb->desc_A.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_A);
 
 #if CLIMATE_EMULATOR_ENABLE_INVERSE
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_flmERA);
     parsec_data_free(gb->desc_flmERA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_flmERA);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_Zlm);
     parsec_data_free(gb->desc_Zlm.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_Zlm);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_SC);
     parsec_data_free(gb->desc_SC.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_SC);
 
+    hicma_parsec_unregister_host_memory((parsec_data_collection_t*)&gb->desc_f_spatial);
     parsec_data_free(gb->desc_f_spatial.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&gb->desc_f_spatial);
 #endif
@@ -338,6 +353,20 @@ void climate_emulator_reading_data(parsec_context_t *parsec, climate_emulator_st
                                    (size_t)gb->desc_A.super.bsiz *
                                    (size_t)parsec_datadist_getsizeoftype(gb->desc_A.super.mtype));
     parsec_data_collection_set_key((parsec_data_collection_t*)&gb->desc_A, "desc_A");
+
+    /* Pin them for the GPU transfers of the forward and inverse transforms */
+#if !CLIMATE_EMULATOR_READ_FROM_FILE
+    parsec_matrix_block_cyclic_t *forward[] = { &gb->desc_f_data, &gb->desc_Et1, &gb->desc_Et2, &gb->desc_Ep,
+        &gb->desc_Slmn, &gb->desc_Ie, &gb->desc_Io, &gb->desc_P, &gb->desc_D, &gb->desc_flm, &gb->desc_flmT };
+    for( size_t i = 0; i < sizeof(forward)/sizeof(forward[0]); i++ )
+        hicma_parsec_register_host_memory(&forward[i]->super.super);
+#endif
+    hicma_parsec_register_host_memory(&gb->desc_A.super.super);
+#if CLIMATE_EMULATOR_ENABLE_INVERSE
+    parsec_matrix_block_cyclic_t *inverse[] = { &gb->desc_flmERA, &gb->desc_Zlm, &gb->desc_SC, &gb->desc_f_spatial };
+    for( size_t i = 0; i < sizeof(inverse)/sizeof(inverse[0]); i++ )
+        hicma_parsec_register_host_memory(&inverse[i]->super.super);
+#endif
 
     /* Initialize phi array */
     gb->phi_M = L * L;

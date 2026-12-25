@@ -93,7 +93,7 @@ run_norm_verify() {
     log=$(HICMA_NORM_META=verify PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_device_hip_memory_use=40 "$@" 2>&1)
     rc=$?
     printf '%s\n' "$log"
-    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using 0"; then
+    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using"; then
         print_warning "$name (the MPI library does not read GPU memory)"; skipped=$((skipped+1))
     elif [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
         print_success "$name"; passed=$((passed+1))
@@ -160,6 +160,8 @@ run_match energy_env_on_np2 2 'Energy CPU package \(RAPL\): ' env HICMA_ENERGY=1
 run potrf_tlr_dp_band2_np2  2 $P $COMMON --kind_of_cholesky 2 --band_dense 2
 run potrf_runtime_np2       2 $P $COMMON --adaptive_decision_runtime 1 --check_tol 1e-7
 run potrf_sparse_np2        2 $P $COMMON --sparse 1
+run potrf_tlr_shape_off_np2 2 $P $COMMON --kind_of_cholesky 2 --band_dense 2 --shape_auto 0
+run potrf_runtime_shape_off_np2 2 $P $COMMON --adaptive_decision_runtime 1 --check_tol 1e-7 --shape_auto 0
 
 # Mixed-precision TRMM against DPLASMA's FP64 TRMM, with partial tiles
 run trmm_fp64               1 $T --N 2000 --K 1500 --NB 256 --check 1 --adaptive_decision 0
@@ -175,6 +177,8 @@ run_refused tensor_gemm_invalid "give exactly one FP16 GEMM variant" $P $COMMON 
 # 3-D RBF mesh (needs the SARS-CoV-2 mesh shipped with stars-h)
 if [ -f "$MESH" ]; then
     run potrf_mesh_sparse   1 $P --N 10370 --NB 1037 --fixedacc 1e-4 --maxrank 50 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --send_full_tile 0 --lookahead 1 --auto_band 0 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --sparse 1 --check 1
+    run potrf_mesh_rank0_np2 2 $P --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --kind_of_cholesky 2 --check 1
+    run potrf_mesh_rank0_k5_np2 2 $P --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --kind_of_cholesky 5 --check 1
 else
     print_warning "mesh file $MESH not found"; skipped=$((skipped+1))
 fi
@@ -197,15 +201,22 @@ if [ "$GPUS" -gt 0 ]; then
     # kind 10, GEMM operands from another GPU of the rank and from another rank
     run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7
     run_norm_verify gpu_runtime_np2  2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    run_norm_verify gpu_runtime_shape_off_np2 2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7 --shape_auto 0
     # the same with receives in GPU memory and the norm records in GPU memory
     # only (the stage-in sizing of a remote operand crashed on them)
     if [ "$MPI_GPU_AWARE_BUILD" -eq 1 ]; then
-    PARSEC_MCA_mpi_gpu_aware=3 PARSEC_MCA_runtime_comm_short_limit=0 \
+    PARSEC_MCA_runtime_comm_use_device_types=gpu PARSEC_MCA_runtime_comm_short_limit=0 \
     run_norm_verify gpu_runtime_np2_gpurecv 2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     fi
     if [ "$HIP_BUILD" -eq 0 ]; then
     run gpu_tlr_mp              1 $P $COMMON --gpus $GPUS --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7
     run gpu_tlr_dp_band2        1 $P $COMMON --gpus $GPUS --kind_of_cholesky 2 --band_dense 2
+    # two ranks with low-rank tiles: remote transfers stay in host memory
+    PARSEC_MCA_device_cuda_memory_use=40 \
+    run gpu_tlr_dp_band2_np2    2 $P $G --kind_of_cholesky 2 --band_dense 2 --maxrank 512
+    # the same with the old mpi_gpu_aware=2, which PaRSEC ignores: the rule still applies
+    PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_mpi_gpu_aware=2 \
+    run gpu_tlr_dp_band2_np2_legacy 2 $P $G --kind_of_cholesky 2 --band_dense 2 --maxrank 512
     run gpu_band_dp_sp_hp       1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-5
     run gpu_band_dp_sp_hp_sender 1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-5
     run gpu_band_sp_hp          1 $P $G --kind_of_cholesky 4 --band_dense_sp 4 --check_tol 1e-5

@@ -2,6 +2,98 @@
 
 ## Unreleased
 
+### PaRSEC past ICLDisco/parsec#892
+
+- PaRSEC is ICLDisco master 1dac47eea (after 5.0.2612) with the
+  `hicma_parsec` patches, and DPLASMA is ICLDisco master afccd9d6 with the
+  fork's own commits (its stage-in fix is upstream now, ICLDisco/dplasma#170).
+- PaRSEC now completes GPU tasks on worker threads by default
+  (`device_shift_completion`). HiCMA-X turns that off, unless
+  `PARSEC_MCA_device_shift_completion` is set: with it, two ranks that send from
+  GPU memory while the GPU evicts tiles gave wrong factors in about a third of
+  the runs of one test (kind 5, every tile dense, N = 24576). Kind 1 and
+  DPLASMA's `dpotrf` gave exact factors in the same setting. The cause is not
+  known; ICLDisco/parsec#937 reports wrong results with this completion in
+  another test.
+- PaRSEC no longer pins the memory of a matrix when a taskpool starts, and a
+  taskpool does not use a GPU at all if one of its matrices is in memory not
+  registered with it (ICLDisco/parsec#950). HiCMA-X pins its pageable
+  matrices itself (`hicma_parsec_register_host_memory`), and tells PaRSEC not
+  to ask for those it pinned already or that no GPU task moves.
+- Data copies are released with `PARSEC_DATA_COPY_RELEASE`. The GPU eviction
+  of HiCMA-X follows PaRSEC's: it holds a reference on a data across the
+  detach of its copy and drops it only after letting go of the lock of the
+  data, which `parsec_data_destruct` now waits for; it keeps listed a copy
+  claimed by a non-reader, one being filled, and one that gained a reference
+  before its data was locked; it claims a copy that lost its data before
+  freeing it, as the thread that destroyed the data may have handed it over;
+  and it releases a data without a collection when only its protected host
+  mirror is left.
+- PaRSEC replaced `mpi_gpu_aware` with `runtime_comm_use_device_types`, one
+  choice for sending and receiving; HiCMA-X's default of sending from GPU
+  memory and receiving in host memory no longer exists. Multi-rank GPU runs
+  now send from and receive into GPU memory when every tile is dense, and
+  keep every transfer in host memory otherwise: low-rank tiles run on the
+  CPU, and with receives in GPU memory two ranks with `--band_dense 2`
+  stopped at k = 0. New CTest and `test_CI.sh` case `gpu_tlr_dp_band2_np2`.
+  A `PARSEC_MCA_mpi_gpu_aware` other than 0, which PaRSEC now ignores, does
+  not switch this rule off (case `gpu_tlr_dp_band2_np2_legacy`).
+
+### Received tiles in buffers of the size sent (`--shape_auto`)
+
+- The tiles that GEMM, SYRK and TRMM tasks receive from other processes and
+  only read use PaRSEC's `[shape = AUTO]`: the buffer has the size of the
+  message, instead of maxrank for a low-rank tile, or FP64 for every tile of
+  kind 10. Tiles that a task updates keep their full-size buffers, as PaRSEC
+  allows AUTO on read-only flows only. Results do not change.
+- `--shape_auto 0` gives the previous buffers, for comparisons. The initial
+  parameter print has a `shape_auto=` field. New CTest and `test_CI.sh` cases
+  `potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2`,
+  `gpu_runtime_shape_off_np2` and `potrf_mesh_rank0_np2` (tiles of rank 0).
+
+### JDF dependencies declared with `[shape = ...]`
+
+- PaRSEC deprecated the dependency keywords `type`, `type_remote`,
+  `layout_remote` and `count_remote`. The 491 dependency lines of 26 JDFs that
+  still used them now use `[shape = %{ ... %}]`, through four macros of
+  `hicma_parsec_internal.h` that say what each keyword said:
+  `HICMA_RECV_FIXED_SHAPE`, `HICMA_SEND_SHAPE`, `HICMA_SEND_COUNT_SHAPE` and
+  `HICMA_TASK_SHAPE`. The build no longer warns about them (58 warnings
+  before). Buffers, message types and the number of messages are the same, and
+  results do not change. The numbers PaRSEC gives to the outputs and arena
+  datatypes of a task class changed; they are internal to one build.
+- The unused `layout_remote` and `count_remote` of the write of a TRSM tile to
+  the matrix in `potrf_L_sparse_tlr_dp_general.jdf` are removed.
+
+### Tiles of rank 0 on several processes
+
+- A low-rank tile of rank 0 was sent as an empty message, which PaRSEC does
+  not carry. No kind sends one any more: such a tile travels as one element
+  of its buffer (one byte, or one double in kind 2 and the sparse kinds), and
+  its buffer is never empty (`HICMA_SEND_COUNT_SHAPE`).
+- Kinds 5, 8, 9 and 10 forward each TRSM tile to the GEMMs of other processes
+  in a message of its own (`potrf_dtrsm_send`). PaRSEC does not unpack an
+  empty payload at the end of a message: the receiver asked for data the
+  sender had not kept, and the run ended with `MPI_ERR_TRUNCATE`, a
+  segmentation fault or a hang (kind 5, two and four processes). New CTest
+  and `test_CI.sh` case `potrf_mesh_rank0_k5_np2`.
+- Elsewhere the rank follows the tile in the same message, which a Release
+  build of PaRSEC delivered. A Debug build of the current PaRSEC stopped on
+  an assertion instead: kinds 1 and 2 on two and four processes
+  (`potrf_mesh_rank0_np2`), kinds 5, 8 and 10 on four.
+
+### `testing_KRR`: no abort in the GPU warm-up
+
+- The genotype generator replaces the copy of each tile with one it creates,
+  and PaRSEC recorded the write on the replaced copy, so the tile had no valid
+  copy. The GPU warm-up, the first GPU task to read the tiles, aborted
+  ("no source for v0"). The generator now marks its copy as the valid one
+  (`parsec_data_mark_modified`).
+- A genomics build makes every diagonal tile FP32, which kind 5, the default,
+  cannot factorize (see below): run `testing_KRR` with `--kind_of_cholesky 9`.
+  With kind 9 the test completes on a V100. On an H100 its factorization
+  reports a breakdown at the second diagonal tile; the cause is not known.
+
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
 - On InfiniBand nodes where Open MPI 5 does not use UCX (for example because

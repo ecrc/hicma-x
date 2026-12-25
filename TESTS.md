@@ -64,12 +64,38 @@ low-rank) and a NaN, on every process grid of the run.
 `HICMA_NORM_META=verify` and fail on any norm record whose host copy differs
 from the device copy.
 `gpu_runtime_np2_gpurecv` runs `gpu_runtime_np2` with receives in GPU memory
-(`PARSEC_MCA_mpi_gpu_aware=3`) and the norm records kept out of PaRSEC's
+asked for (`PARSEC_MCA_runtime_comm_use_device_types=gpu`) and the norm
+records kept out of PaRSEC's
 activation messages (`PARSEC_MCA_runtime_comm_short_limit=0`), so that the
 records of remote operands arrive in GPU memory only. It needs PaRSEC built
 with `PARSEC_MPI_IS_GPU_AWARE` and is skipped when the MPI library says it
 does not read GPU memory (HiCMA-X then moves the transfers through host
 memory).
+`gpu_tlr_dp_band2_np2` (CUDA) runs kind 2 with `--band_dense 2` on two ranks:
+low-rank tiles run on the CPU, so the transfers stay in host memory. With
+receives in GPU memory it stopped at k = 0, when the threads of a rank were
+not bound to one core (`MPIEXEC_PREFLAGS=--bind-to;none`, or `test_CI.sh`).
+`gpu_tlr_dp_band2_np2_legacy` runs it with `PARSEC_MCA_mpi_gpu_aware=2`, the
+default of HiCMA-X before PaRSEC removed the parameter: PaRSEC ignores the
+value, and HiCMA-X must not take it as a user choice that keeps receives in
+GPU memory.
+
+By default the tiles that GEMM, SYRK and TRMM tasks receive and only read go to
+buffers of the size of the message (`--shape_auto 1`).
+`potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2` and
+`gpu_runtime_shape_off_np2` run the previous receives (`--shape_auto 0`); the
+residual is the same. `potrf_mesh_rank0_np2` factorizes a matrix whose
+off-diagonal tiles mostly have rank 0. Such a tile travels as one element of
+its buffer, because PaRSEC does not carry an empty payload.
+`potrf_mesh_rank0_k5_np2` is the same matrix with kind 5, whose
+`potrf_dtrsm_send` task forwards each TRSM tile in a message of its own.
+
+HiCMA-X keeps PaRSEC's completion of GPU tasks on the device's manager thread;
+`PARSEC_MCA_device_shift_completion=1` moves it to the worker threads, which gave
+wrong factors on two ranks when the GPU memory was too small for the matrix.
+In the output of a GPU run, a PaRSEC warning that the memory of a data
+collection "is not registered with device" means that a taskpool did not use
+that GPU: the matrix needs `hicma_parsec_register_host_memory`.
 
 The stand-alone script runs the same cases plus the data-dependent ones:
 
@@ -178,7 +204,8 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
   including `host` (the default), it prints the counts at exit. The stage-in
   sizing of an operand from another rank reads its record the same way and
   keeps the FP64 size when the record is only in GPU memory, which happens
-  when `PARSEC_MCA_mpi_gpu_aware` receives in GPU memory (1 or 3) and
+  when MPI receives in GPU memory (every tile dense, or
+  `PARSEC_MCA_runtime_comm_use_device_types=gpu`) and
   `PARSEC_MCA_runtime_comm_short_limit=0` keeps the records out of PaRSEC's
   activation messages; with the default limit they arrive on the host. The
   counts cover every lookup, by the GEMMs and by the stage-in sizing.
@@ -211,12 +238,17 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
 - One process per node is the fastest layout; several ranks per GPU work but
   need `-- --mca device_cuda_memory_use <percent>` (`device_hip_memory_use`
   on AMD GPUs) so that each rank reserves only a share of the device memory.
-- Multi-rank GPU runs send tiles straight from GPU memory only when the MPI
-  library says it reads GPU memory (Open MPI's `MPIX_Query_rocm_support` or
-  `MPIX_Query_cuda_support`, MPICH's `MPIX_GPU_query_support`); otherwise
-  they go through host memory and a start-up note says so. An Open MPI or a
-  UCX built without ROCm cannot read HIP memory. `PARSEC_MCA_mpi_gpu_aware`
-  (0, 1, 2 or 3) overrides the choice.
+- Multi-rank GPU runs send from and receive into GPU memory when every tile
+  is dense (the dense band covers the matrix and `--auto_band` is off) and
+  the MPI library says it reads GPU memory (Open MPI's
+  `MPIX_Query_rocm_support` or `MPIX_Query_cuda_support`, MPICH's
+  `MPIX_GPU_query_support`). Otherwise every transfer goes through host
+  memory (`PARSEC_MCA_runtime_comm_use_device_types=^gpu`): low-rank tiles
+  run on the CPU, and an MPI library that does not read GPU memory gets a
+  start-up note. An Open MPI or a UCX built without ROCm cannot read HIP
+  memory. A user setting of `PARSEC_MCA_runtime_comm_use_device_types`, or
+  of `PARSEC_MCA_mpi_gpu_aware=0`, overrides the choice; PaRSEC ignores the
+  other `mpi_gpu_aware` values.
 
 ## Cholesky kinds (`--kind_of_cholesky`)
 
@@ -524,6 +556,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--operand_cache` | int | GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host) |
 | `--flush_subnormals` | int | CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected |
 | `--arena_pinned_memory` | flag | PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off. Default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing an A100 6 % slower) |
+| `--shape_auto` | int | Buffers of the tiles that GEMM, SYRK and TRMM tasks receive from other processes and only read: 1 (default) the size of the message (`[shape = AUTO]` in the JDFs), 0 the size of the declared tile type (maxrank for a low-rank tile). Results do not depend on it |
 | `--adaptive_maxrank` | int | In -D 6, adaptively set the maxrank used in Cholesky based on the generation |
 | `--kind_of_cholesky` | int | Cholesky type |
 | `--mesh_file` | string | Path to mesh file |
