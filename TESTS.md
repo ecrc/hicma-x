@@ -185,7 +185,7 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
     --band_dense_dp 1000 --adaptive_decision 1 --adaptive_memory 1 --kind_of_cholesky 8 --gpus 1 \
     --mx_format mxfp8 --gemm_sp bf16x9
 ./tests/testing_potrf_tlr --N 143360 --NB 2048 --kind_of_problem 8 --sigma 1 --beta 0.1 --nu 0.5 --fixedacc 1e-4 \
-    --band_dense_dp 1000 --adaptive_decision 1 --adaptive_memory 1 --adaptive_decision_runtime 1 --gpus 1 \
+    --band_dense_dp 1000 --adaptive_decision 1 --adaptive_decision_runtime 1 --gpus 1 \
     --mx_format mxfp8 --gemm_sp bf16x9
 ```
 
@@ -549,8 +549,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--band_p` | int | Row process grid on band, default 1 |
 | `--adaptive_decision` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach |
 | `--adaptive_decision_runtime` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime |
-| `--adaptive_memory` | int | 0: memory allocated once; 1: memory reallocated per tile after precision decision |
-| `--promotion_pool` | int | With --adaptive_decision_runtime 1, --adaptive_memory 1 and GPUs: FP64-sized pinned host buffers ready before the factorization for the tiles stored in FP32 that a GEMM promotes to FP64, instead of one allocation per promotion during it. -1 (default): as many as the host memory saved by the tiles stored in FP32; 0: off; > 0: that many per process |
+| `--adaptive_memory` | int | Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and one of them that a run-time decision changes to FP64 gets an FP64-sized buffer only if it is copied back to the host in FP64. 1 saves host memory; allocating the tiles one by one makes the matrix generation slower |
 | `--fp8` | int | FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP) |
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--mx_format` | string | Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: `none` (default, FP8 E4M3 scaled per tile), `mxfp8` or `nvfp4`; compute capability 10.0 and CUDA 12.9 or newer |

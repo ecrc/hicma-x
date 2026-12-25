@@ -54,7 +54,7 @@ BODY
     if( DENSE_SP == decisions[n*descA->lmt+m] || DENSE_HP == decisions[n*descA->lmt+m] || DENSE_FP8 == decisions[n*descA->lmt+m]) {
         void *A_save = A;
 
-        if( params_tlr->check || !params_tlr->adaptive_memory ) {
+        if( !params_tlr->adaptive_memory ) {
             // In-place conversion (unary operation) - note: this is actually s2d, not d2s
             HICMA_OMNICAST( omnicast_convert_inplace(OMNICAST_FP32, OMNICAST_FP64, A, (size_t)(descA->mb) * (descA->mb),
                     NULL) );
@@ -63,13 +63,7 @@ BODY
         } else {
             // Allocate new memory and convert to double precision
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-                cudaMallocHost((void**)&this_task->data._f_A.data_out->device_private, descA->mb * descA->mb * sizeof(double));
-#endif
-
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                hipHostMalloc((void**)&this_task->data._f_A.data_out->device_private, descA->mb * descA->mb * sizeof(double), hipHostMallocDefault);
-#endif
+                this_task->data._f_A.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(double));
             } else {
                 this_task->data._f_A.data_out->device_private = malloc(descA->mb * descA->mb * sizeof(double));
             }
@@ -83,9 +77,7 @@ BODY
 
             // Free old single precision memory
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                cudaFreeHost(A_save);
-#endif
+                hicma_parsec_host_tile_free(A_save, params_tlr->gpus);
             } else {
                 free( A_save );
             }

@@ -371,11 +371,6 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     }
 #endif
 
-    /* Host buffers for the FP64 promotions of the run-time decisions that
-     * convert_d2s did not give, before the warmup: an idle GPU between the
-     * warmup and the factorization timer makes the factorization slower */
-    hicma_parsec_promotion_pool_fill( params );
-
     /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
     if(params->gpus > 0) {
         parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
@@ -626,10 +621,6 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                energy_joules[HICMA_ENERGY_DRAM], power);
         fflush(stdout);
     }
-
-    /* The promotion buffers that no promotion took; after the time print,
-     * which reads the clock itself */
-    hicma_parsec_promotion_pool_drain( params );
 
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */

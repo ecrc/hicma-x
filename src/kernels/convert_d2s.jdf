@@ -74,7 +74,7 @@ BODY
         }
 
         // Perform conversion based on memory management strategy
-        if( params_tlr->check || !params_tlr->adaptive_memory ) {
+        if( !params_tlr->adaptive_memory ) {
             if( params_tlr->enable_stochastic_rounding ) {
                 convert_datatype_adaptive_unary_CPU(A, descA->mb, descA->nb, descA->mb, DENSE_SP, 0, params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n), &this_task->data._f_A.data_out->original->span);
             } else {
@@ -89,13 +89,7 @@ BODY
             
             // Allocate memory based on available GPU support
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-                cudaMallocHost((void**)&new_memory, descA->mb * size * sizeof(float));
-#endif
-
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                hipHostMalloc((void**)&new_memory, descA->mb * size * sizeof(float), hipHostMallocDefault);
-#endif
+                new_memory = hicma_parsec_host_tile_alloc(descA->mb * size * sizeof(float));
             } else {
                 new_memory = malloc( descA->mb * size * sizeof(float) );
             }
@@ -110,15 +104,9 @@ BODY
                         OMNICAST_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
             }
 
-            // Free previous double precision memory, unless the pool of FP64
-            // promotion buffers keeps it, and attach new single precision memory
+            // Free previous double precision memory and attach new single precision memory
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                if( !hicma_parsec_promotion_pool_offer(params_tlr, this_task->data._f_A.data_out->device_private,
-                            (size_t)descA->mb * descA->nb * sizeof(double), (size_t)descA->mb * size * sizeof(float)) ) {
-                    cudaFreeHost( this_task->data._f_A.data_out->device_private );
-                }
-#endif
+                hicma_parsec_host_tile_free( this_task->data._f_A.data_out->device_private, params_tlr->gpus );
             } else {
                 free( this_task->data._f_A.data_out->device_private );
             }
@@ -161,7 +149,7 @@ hicma_parsec_convert_d2s_New(parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params_tlr) 
 {
-    if( !params_tlr->check && params_tlr->adaptive_memory ) {
+    if( params_tlr->adaptive_memory ) {
         VERBOSE_PRINT(params_tlr->rank, params_tlr->verbose, (YEL"Convert DP to SP and reallocate in SP\n"RESET));
     }
 
@@ -173,26 +161,6 @@ hicma_parsec_convert_d2s_New(parsec_context_t *parsec,
 
     /* Host tiles are FP64-sized again after (re)generation */
     memset(params_tlr->tile_host_bytes, 0, (size_t)params_tlr->MT * params_tlr->NT * sizeof(size_t));
-
-    /* The FP64 host buffers the tasks below will offer the promotion pool:
-     * the local tiles they reallocate in FP32 */
-    {
-        parsec_tiled_matrix_t *descA = A;
-        size_t offers = 0;
-        if( params_tlr->promotion_pool > 0 && !params_tlr->check && params_tlr->adaptive_memory
-                && params_tlr->gpus > 0 ) {
-            for( int m = 0; m < descA->lmt; m++ ) {
-                for( int n = 0; n <= m; n++ ) {
-                    const int d = params_tlr->decisions[n*descA->lmt+m];
-                    if( (DENSE_SP == d || DENSE_HP == d || DENSE_FP8 == d) && IS_ALLOCATE_DP(m, n)
-                            && descA->super.myrank == descA->super.rank_of(&descA->super, m, n) ) {
-                        offers++;
-                    }
-                }
-            }
-        }
-        hicma_parsec_promotion_pool_expect(offers);
-    }
 
     taskpool = parsec_convert_d2s_new(A, Ar, params_tlr);
     convert_d2s_taskpool = (parsec_taskpool_t*)taskpool;

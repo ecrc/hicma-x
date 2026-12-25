@@ -70,13 +70,7 @@ BODY
     if( params_tlr->gpus > 0 ) {
         // GPU-optimized memory allocation using pinned host memory
         // Pinned memory enables faster CPU-GPU transfers
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-        cudaMallocHost((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(double));
-#endif
-
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        hipHostMalloc((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(double), hipHostMallocDefault);
-#endif
+        this_task->data._f_D.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(double));
     } else {
         // Standard CPU memory allocation with zero initialization
         // calloc ensures all matrix entries start as zero
