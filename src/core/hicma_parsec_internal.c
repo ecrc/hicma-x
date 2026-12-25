@@ -375,7 +375,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_decision", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach", 0, &params->adaptive_decision},
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
         {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
-        {"adaptive_memory", "Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and with --adaptive_decision_runtime a GEMM that needs such a tile in FP64 reallocates it. 1 saves host memory, 0 is faster on NVIDIA GPUs", 0, &params->adaptive_memory},
+        {"adaptive_memory", "Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and with --adaptive_decision_runtime a GEMM that needs such a tile in FP64 reallocates it. 1 saves host memory; with --adaptive_decision_runtime the Cholesky is faster with 0 on NVIDIA GPUs", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
         {"mx_format", "Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: none (default, FP8 E4M3 scaled per tile), mxfp8 (OCP MX: blocks of 32 with a power-of-two scale) or nvfp4 (E2M1 in blocks of 16 with an FP8 scale, and a scale per tile). Needs compute capability 10.0 and CUDA 12.9 or newer", 2, &params->mx_format_name},
@@ -1654,7 +1654,7 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
      * of the FP64 promotions during the factorization: milliseconds each with CUDA */
     if( params->adaptive_decision_runtime && params->adaptive_memory && 0 == params->rank ) {
         fprintf(stderr, YEL "adaptive_decision_runtime with adaptive_memory= 1 saves host memory, but allocates "
-                "pinned tiles during the factorization: adaptive_memory= 0 is faster on NVIDIA GPUs\n" RESET);
+                "pinned tiles during the factorization: on NVIDIA GPUs the Cholesky is faster with adaptive_memory= 0\n" RESET);
     }
 
     params->gpu_cols = hicma_parsec_process_grid_calculation( params->gpus );

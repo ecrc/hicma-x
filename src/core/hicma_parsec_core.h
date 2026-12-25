@@ -67,10 +67,20 @@ void hicma_parsec_core_memory_free(void *A);
  */
 void hicma_parsec_arenas_pin_all(void);
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+/**
+ * @brief Allocate one pinned host tile for CUDA, cheaper than cudaMallocHost:
+ * ordinary memory, then cudaHostRegister. Falls back to cudaMallocHost, also
+ * below 2 MiB; NULL when that fails too. Free with hicma_parsec_host_tile_free.
+ */
+void *hicma_parsec_host_tile_alloc(size_t bytes);
+#endif
+
 /**
  * @brief Release one host tile buffer with the deallocator matching its allocator.
  *
- * Tiles of one matrix can mix pinned (cudaMallocHost/hipHostMalloc: band tiles
+ * Tiles of one matrix can mix pinned (hicma_parsec_host_tile_alloc,
+ * cudaMallocHost or hipHostMalloc: band tiles
  * and regenerated check matrices when GPUs are used) and pageable
  * (malloc/calloc: off-band low-rank tiles) buffers, so the allocator is looked
  * up per pointer instead of assumed from the tile's position.

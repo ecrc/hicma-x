@@ -9,6 +9,8 @@
 
 #include "hicma_parsec.h"
 #include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "hicma_kernel_time.h"
 #include "potrf_L_dense_mp_gpu_fp8_adaptive.h"
 
@@ -287,6 +289,53 @@ static void *hicma_parsec_pinned_memory_allocate(size_t size)
     return ptr;
 }
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+/* cudaMallocHost holds a lock of the CUDA driver that kernel launches need,
+ * for milliseconds per tile, whatever the size of the request: the GPU gets no
+ * work meanwhile. Here the tile is ordinary memory, touched before the driver
+ * sees it, and cudaHostRegister only pins it. The tile starts on a 2 MiB
+ * boundary, so that the kernel can use huge pages (few pages to pin), but
+ * without MADV_HUGEPAGE: on a node with fragmented memory the kernel would
+ * then stop to make huge pages, for much longer than it saves.
+ * mmap rather than malloc: a freed tile goes back to the system at once. The
+ * page before the tile holds the length of the mapping, for
+ * hicma_parsec_host_tile_free. */
+#define HICMA_HUGE_PAGE ((size_t)2 << 20)
+
+void *hicma_parsec_host_tile_alloc(size_t bytes)
+{
+    void *ptr = NULL;
+
+    if( bytes >= HICMA_HUGE_PAGE ) {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        const size_t length = page + (bytes + page - 1) / page * page;
+        char *map = (char *)mmap(NULL, length + HICMA_HUGE_PAGE, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if( MAP_FAILED != (void *)map ) {
+            char *tile = (char *)(((uintptr_t)map + page + HICMA_HUGE_PAGE - 1) & ~(uintptr_t)(HICMA_HUGE_PAGE - 1));
+            char *base = tile - page;
+            /* Return what the alignment left on both sides */
+            if( base > map ) munmap(map, base - map);
+            munmap(base + length, map + HICMA_HUGE_PAGE - base);
+            *(size_t *)base = length;
+            for( size_t i = 0; i < bytes; i += page ) {
+                ((volatile char *)tile)[i] = 0;
+            }
+            if( cudaSuccess == cudaHostRegister(tile, bytes, cudaHostRegisterPortable) ) {
+                return tile;
+            }
+            (void)cudaGetLastError();
+            munmap(base, length);
+        }
+    }
+    if( cudaSuccess != cudaMallocHost(&ptr, bytes) ) {
+        (void)cudaGetLastError();
+        return NULL;
+    }
+    return ptr;
+}
+#endif
+
 void hicma_parsec_host_tile_free(void *ptr, int gpus)
 {
     if( NULL == ptr ) {
@@ -297,6 +346,13 @@ void hicma_parsec_host_tile_free(void *ptr, int gpus)
         struct cudaPointerAttributes attr;
         if( cudaSuccess == cudaPointerGetAttributes(&attr, ptr) ) {
             if( cudaMemoryTypeHost == attr.type ) {
+                /* Registered: a tile of hicma_parsec_host_tile_alloc */
+                if( 0 == (uintptr_t)ptr % HICMA_HUGE_PAGE && cudaSuccess == cudaHostUnregister(ptr) ) {
+                    char *base = (char *)ptr - sysconf(_SC_PAGESIZE);
+                    munmap(base, *(size_t *)base);
+                    return;
+                }
+                (void)cudaGetLastError();
                 cudaFreeHost(ptr);
                 return;
             }
@@ -868,7 +924,7 @@ static void *hicma_host_tile_alloc(size_t bytes)
     void *ptr = NULL;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     if( parsec_device_cuda_enabled > 0 ) {
-        return (cudaSuccess == cudaMallocHost(&ptr, bytes)) ? ptr : NULL;
+        return hicma_parsec_host_tile_alloc(bytes);
     }
 #endif
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)

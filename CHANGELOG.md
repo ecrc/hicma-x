@@ -25,12 +25,21 @@
 
 ### Run-time precision decisions (kind 10) with `--adaptive_memory 1`
 
-- GPU runs now say at start-up that `--adaptive_memory 0`, the default, is
-  faster on NVIDIA GPUs. With 1, the tiles stored in FP32 get FP32-sized
-  pinned host buffers, and a GEMM that needs one of them in FP64 allocates an
-  FP64-sized one during the factorization, milliseconds each with CUDA. With
-  0 every tile has room for FP64 in one pinned block. CTest case
+- GPU runs now say at start-up that the Cholesky is faster with
+  `--adaptive_memory 0`, the default, on NVIDIA GPUs. With 1, the tiles
+  stored in FP32 get FP32-sized pinned host buffers, and a GEMM that needs
+  one of them in FP64 allocates an FP64-sized one during the factorization.
+  With 0 every tile has room for FP64 in one pinned block. CTest case
   `gpu_runtime_admem_realloc`.
+
+### Pinned host tiles on NVIDIA GPUs
+
+- Dense tiles that are allocated one by one (all tiles with
+  `--adaptive_memory 1`, the band tiles of low-rank runs on GPUs) came from
+  `cudaMallocHost`, which takes milliseconds per tile and blocks kernel
+  launches meanwhile. Tiles of 2 MiB or more are now ordinary memory pinned
+  with `cudaHostRegister`, which is cheaper and lets the launches go on. HIP
+  runs are unchanged: `hipHostMalloc` is already cheap.
 
 ### Energy of the factorization
 

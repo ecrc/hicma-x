@@ -70,11 +70,11 @@ BODY
             // Allocate pinned host memory for GPU operations
             if( IS_ALLOCATE_DP(m, n) ) { 
                 //printf("(%d %d) Allocate in DP\n", m, n);
-                cudaMallocHost((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(double));
+                this_task->data._f_D.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(double));
                 this_task->data._f_D.data_out->original->span = descA->mb * descA->mb * sizeof(double);
             } else {
                 //printf("(%d %d) Allocate in SP\n", m, n);
-                cudaMallocHost((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(float));
+                this_task->data._f_D.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(float));
                 this_task->data._f_D.data_out->original->span = descA->mb * descA->mb * sizeof(float);
             }
 #endif

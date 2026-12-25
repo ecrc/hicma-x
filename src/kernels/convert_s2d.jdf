@@ -64,7 +64,7 @@ BODY
             // Allocate new memory and convert to double precision
             if( params_tlr->gpus > 0 ) {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-                cudaMallocHost((void**)&this_task->data._f_A.data_out->device_private, descA->mb * descA->mb * sizeof(double));
+                this_task->data._f_A.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(double));
 #endif
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
@@ -84,7 +84,7 @@ BODY
             // Free old single precision memory
             if( params_tlr->gpus > 0 ) {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                cudaFreeHost(A_save);
+                hicma_parsec_host_tile_free(A_save, params_tlr->gpus);
 #endif
             } else {
                 free( A_save );
