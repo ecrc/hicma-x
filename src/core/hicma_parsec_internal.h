@@ -1041,8 +1041,13 @@ static inline int hicma_tile_trsm_bytes(const hicma_parsec_params_t *params, int
 {
     switch( params->decisions[hicma_tile_idx(params, m, k)] ) {
         case DENSE_DP:    return mb * mb * (int)sizeof(double);
-        case LOW_RANK_DP: return mb * rank * 2 * (int)sizeof(double);
-        case LOW_RANK_SP: return mb * rank * 2 * (int)sizeof(float);
+        /* A rank-0 tile has no U and V to send, but PaRSEC does not carry an
+         * empty payload: the receiver does not find one at the end of an
+         * activation message and asks for a rendezvous that the sender never
+         * started. potrf_dtrsm_send sends the tile alone, so send one byte of
+         * the buffer (matrix_compress and Convert_d2s keep it non-empty). */
+        case LOW_RANK_DP: return (rank > 0) ? mb * rank * 2 * (int)sizeof(double) : 1;
+        case LOW_RANK_SP: return (rank > 0) ? mb * rank * 2 * (int)sizeof(float) : 1;
         default:          return mb * mb * (int)sizeof(float);
     }
 }

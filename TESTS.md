@@ -86,6 +86,10 @@ buffers of the size of the message (`--shape_auto 1`).
 `gpu_runtime_shape_off_np2` run the previous receives (`--shape_auto 0`); the
 residual is the same. `potrf_mesh_rank0_np2` factorizes a matrix whose
 off-diagonal tiles mostly have rank 0, which are sent as empty messages.
+`potrf_mesh_rank0_k5_np2` is the same matrix with kind 5, whose
+`potrf_dtrsm_send` task forwards each TRSM tile in a message of its own; there
+a tile of rank 0 travels as one byte, because PaRSEC does not unpack an empty
+payload at the end of a message.
 
 HiCMA-X keeps PaRSEC's completion of GPU tasks on the device's manager thread;
 `PARSEC_MCA_device_shift_completion=1` moves it to the worker threads, which gave

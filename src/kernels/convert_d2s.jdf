@@ -136,7 +136,8 @@ BODY
         // Low rank does not support !adaptive_memory because of reallocation in Cholesky
         {
             // Allocate new memory and convert low-rank tile to single precision
-            float *new_memory = malloc( descA->mb * size * sizeof(float) );
+            // (never an empty buffer: a rank-0 tile is sent as one byte, see hicma_tile_trsm_bytes)
+            float *new_memory = malloc( parsec_imax(descA->mb * size, 1) * sizeof(float) );
             HICMA_OMNICAST( omnicast_convert(OMNICAST_FP64, this_task->data._f_A.data_out->device_private,
                     OMNICAST_FP32, new_memory, (size_t)(descA->mb) * (size), NULL) );
 

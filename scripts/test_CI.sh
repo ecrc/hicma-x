@@ -178,6 +178,7 @@ run_refused tensor_gemm_invalid "give exactly one FP16 GEMM variant" $P $COMMON 
 if [ -f "$MESH" ]; then
     run potrf_mesh_sparse   1 $P --N 10370 --NB 1037 --fixedacc 1e-4 --maxrank 50 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --send_full_tile 0 --lookahead 1 --auto_band 0 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --sparse 1 --check 1
     run potrf_mesh_rank0_np2 2 $P --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --kind_of_cholesky 2 --check 1
+    run potrf_mesh_rank0_k5_np2 2 $P --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --kind_of_cholesky 5 --check 1
 else
     print_warning "mesh file $MESH not found"; skipped=$((skipped+1))
 fi

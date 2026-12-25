@@ -211,6 +211,10 @@ if(EXISTS ${HICMA_MESH})
     hicma_add_test(potrf_mesh_rank0_np2 2 ${P} --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6
         --band_dense 1 --mesh_file ${HICMA_MESH} --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1
         --kind_of_cholesky 2 --check 1)
+    # kind 5 forwards each TRSM tile in a message of its own (potrf_dtrsm_send): a rank-0 tile travels as one byte
+    hicma_add_test(potrf_mesh_rank0_k5_np2 2 ${P} --N 10370 --NB 305 --fixedacc 1e-4 --maxrank 100 --adddiag 0.1 --kind_of_problem 6
+        --band_dense 1 --mesh_file ${HICMA_MESH} --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1
+        --kind_of_cholesky 5 --check 1)
 endif()
 # GPU (one device)
 if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)

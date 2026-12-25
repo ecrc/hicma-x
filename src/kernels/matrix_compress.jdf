@@ -304,7 +304,8 @@ BODY
         if( NULL == this_task->data._f_A.data_out ) {
             this_task->data._f_A.data_out = parsec_data_copy_new(data_of_descA(m, n), 0, PARSEC_matrix_compress_UV_ADT->opaque_dtt, PARSEC_DATA_FLAG_PARSEC_MANAGED);
         }
-        this_task->data._f_A.data_out->device_private = calloc(size, sizeof(double));
+        /* never an empty buffer: a rank-0 tile is sent as one byte (hicma_tile_trsm_bytes) */
+        this_task->data._f_A.data_out->device_private = calloc(parsec_imax(size, 1), sizeof(double));
 
         /* New span for data_of(m, n) */
         (data_of_descA(m, n))->span = size * sizeof(double);

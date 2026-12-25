@@ -48,6 +48,18 @@
   `potrf_tlr_shape_off_np2`, `potrf_runtime_shape_off_np2`,
   `gpu_runtime_shape_off_np2` and `potrf_mesh_rank0_np2` (tiles of rank 0).
 
+### Tiles of rank 0 in kinds 5, 8, 9 and 10 on several processes
+
+- These kinds forward each TRSM tile to the GEMMs of other processes in a
+  message of its own (`potrf_dtrsm_send`), and a tile of rank 0 made that
+  message empty. PaRSEC does not unpack an empty payload at the end of a
+  message: the receiver asked for data the sender had not kept, and the run
+  ended with `MPI_ERR_TRUNCATE`, a segmentation fault or a hang (kind 5, two
+  and four processes). Such a tile is now sent as one byte, and its buffer is
+  never empty. One process and the other kinds were not affected: there the
+  rank follows the tile in the same message. New CTest and `test_CI.sh` case
+  `potrf_mesh_rank0_k5_np2`.
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10
