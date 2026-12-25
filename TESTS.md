@@ -517,8 +517,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--band_p` | int | Row process grid on band, default 1 |
 | `--adaptive_decision` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach |
 | `--adaptive_decision_runtime` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime |
-| `--adaptive_memory` | int | 0: memory allocated once; 1: memory reallocated per tile after precision decision |
-| `--promotion_pool` | int | With --adaptive_decision_runtime 1, --adaptive_memory 1 and GPUs: -1 (default): sets --adaptive_memory 0, which needs no allocation per tile; the host memory peak is the same as with --promotion_pool 0 in runs with one process, and higher in runs with several, where received tiles are added in the factorization; >= 0: this many FP64-sized pinned host buffers per process ready before the factorization for the tiles stored in FP32 that a GEMM promotes to FP64, instead of one allocation per promotion during it |
+| `--adaptive_memory` | int | Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and with --adaptive_decision_runtime a GEMM that needs such a tile in FP64 reallocates it. 1 saves host memory, 0 is faster on NVIDIA GPUs |
 | `--fp8` | int | FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP) |
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--mx_format` | string | Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: `none` (default, FP8 E4M3 scaled per tile), `mxfp8` or `nvfp4`; compute capability 10.0 and CUDA 12.9 or newer |

@@ -23,30 +23,14 @@
   `--band_dense_dp` ≥ 1 are unchanged. CTest cases
   `potrf_fp32_diag_refused_kind{5,8,10}`.
 
-### Run-time precision decisions (kind 10): pool of FP64 promotion buffers
+### Run-time precision decisions (kind 10) with `--adaptive_memory 1`
 
-- With `--adaptive_decision_runtime 1`, `--adaptive_memory 1` and GPUs, a
-  GEMM that promotes a tile stored in FP32 to FP64 needs an FP64-sized pinned
-  host buffer. It took one from `cudaMallocHost`/`hipHostMalloc` during the
-  factorization, milliseconds each on the thread that drives the GPU, and
-  freed the FP32 buffer it replaced before the timer stopped.
-- By default these runs now set `--adaptive_memory` to 0, as the CPU runs
-  already did, and say so at start-up: the lower triangle stays in one
-  pinned block, with no allocation per tile in the generation, the
-  conversion to FP32 or the factorization. The peak of the process is the
-  same as before; the host memory no longer drops after the conversion. One
-  process peaks at the matrix generation, where every tile is FP64. Several
-  processes peak in the factorization, where received tiles are added:
-  there `--promotion_pool 0` lowers the peak.
-- `--promotion_pool` n >= 0 keeps `--adaptive_memory 1`, with n FP64-sized
-  buffers per process for the promotions: those that the conversion to FP32
-  (`convert_d2s`) would free, topped up before the GPU warmup if needed; the
-  unused ones are freed after the factorization. A promotion that finds none
-  left allocates its own; 0 is the previous behaviour.
-- With `--verbose`, a `promotion_pool:` line gives the buffers held, the
-  promotions, and how many took a pool buffer; the initial parameter print
-  has a `promotion_pool=` field. CTest cases `gpu_runtime_promotion_pool`
-  and `gpu_runtime_admem_default`.
+- GPU runs now say at start-up that `--adaptive_memory 0`, the default, is
+  faster on NVIDIA GPUs. With 1, the tiles stored in FP32 get FP32-sized
+  pinned host buffers, and a GEMM that needs one of them in FP64 allocates an
+  FP64-sized one during the factorization, milliseconds each with CUDA. With
+  0 every tile has room for FP64 in one pinned block. CTest case
+  `gpu_runtime_admem_realloc`.
 
 ### Energy of the factorization
 
