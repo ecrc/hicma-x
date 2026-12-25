@@ -86,6 +86,8 @@
   (`parsec_data_mark_modified`).
 - A genomics build makes every diagonal tile FP32, which kind 5, the default,
   cannot factorize (see below): run `testing_KRR` with `--kind_of_cholesky 9`.
+  With kind 9 the test completes on a V100. On an H100 its factorization
+  reports a breakdown at the second diagonal tile; the cause is not known.
 
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
