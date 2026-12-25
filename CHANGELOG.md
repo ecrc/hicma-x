@@ -60,6 +60,16 @@
   rank follows the tile in the same message. New CTest and `test_CI.sh` case
   `potrf_mesh_rank0_k5_np2`.
 
+### `testing_KRR`: no abort in the GPU warm-up
+
+- The genotype generator replaces the copy of each tile with one it creates,
+  and PaRSEC recorded the write on the replaced copy, so the tile had no valid
+  copy. The GPU warm-up, the first GPU task to read the tiles, aborted
+  ("no source for v0"). The generator now marks its copy as the valid one
+  (`parsec_data_mark_modified`).
+- A genomics build makes every diagonal tile FP32, which kind 5, the default,
+  cannot factorize (see below): run `testing_KRR` with `--kind_of_cholesky 9`.
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10

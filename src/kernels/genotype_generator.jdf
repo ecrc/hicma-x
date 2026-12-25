@@ -293,6 +293,19 @@ BODY
 
 #endif
 
+    /* The copy created above replaces the one PaRSEC handed to this task, and
+     * PaRSEC counted this task's write on that older copy. A new copy starts
+     * invalid, and a GPU task aborts rather than read an invalid host copy
+     * (the GPU warm-up is the first to read these tiles): tell PaRSEC that
+     * this copy now holds the value of the tile. */
+    {
+        int rc = parsec_data_mark_modified(data_of_descA(m, n), 0);
+        if( PARSEC_SUCCESS != rc ) {
+            fprintf(stderr, "genotype_generator(%d, %d): parsec_data_mark_modified failed (%d)\n", m, n, rc);
+            exit(1);
+        }
+    }
+
 }
 END
 
