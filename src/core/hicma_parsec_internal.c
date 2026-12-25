@@ -2875,17 +2875,8 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
                 (size_t)data->dcAd.super.bsiz *
                 (size_t)parsec_datadist_getsizeoftype(data->dcAd.super.mtype);
         data->dcAd.mat = parsec_data_allocate(allocate_size);
-        // Register memory in advance
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* Pin the whole matrix once for the GPU transfers; if that fails they
-         * use pageable memory */
-        params->dcAd_host_registered = 0;
-        if( params->gpus > 0 && cudaSuccess == cudaHostRegister(data->dcAd.mat, allocate_size, cudaHostRegisterDefault) ) {
-            params->dcAd_host_registered = 1;
-        }
-        hicma_parsec_no_host_registration(&data->dcAd.super.super);
-#endif
-        
+        /* Pin the whole matrix once for the GPU transfers */
+        hicma_parsec_register_host_memory(&data->dcAd.super.super);
 #endif
 
         // Allocate memory for matrix copy if needed for prediction/checking
@@ -3539,10 +3530,7 @@ void hicma_parsec_memory_flush_choleksy( parsec_context_t *parsec,
 #if GENOMICS
         parsec_memory_free_tile(parsec, (parsec_tiled_matrix_t*)&data->dcAd, params, 1);
 #else
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        if( params->dcAd_host_registered ) cudaHostUnregister(data->dcAd.mat);
-        params->dcAd_host_registered = 0;
-#endif
+        hicma_parsec_unregister_host_memory(&data->dcAd.super.super);
         /*
          * This branch allocated one contiguous dcAd.mat slab. Tile pointers are
          * offsets into that slab, so they must not be freed individually.

@@ -968,7 +968,6 @@ typedef struct hicma_parsec_params_s {
                                       tiles (every tile dense: band_size_dense >= NT, no --auto_band,
                                       no --adaptive_memory); 0: in dcA. Set by hicma_parsec_data_init;
                                       read through hicma_parsec_matrix_A() */
-    int dcAd_host_registered;    /**< dcAd.mat was pinned with cudaHostRegister */
 
     /* ========================================================================
      * GPU configuration
