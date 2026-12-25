@@ -475,7 +475,7 @@ int hicma_potrf_run(parsec_context_t *parsec,
 
     /* Host buffers replaced by FP64 promotions (runtime-decision mode); a
      * no-op for the other kinds */
-    hicma_parsec_host_deferred_free_flush();
+    hicma_parsec_host_deferred_free_flush(params);
 
     destruct(tp);
 

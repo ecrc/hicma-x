@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Hang of multi-rank runs over Open MPI's `uct` BTL
+
+- On InfiniBand nodes where Open MPI 5 does not use UCX (for example because
+  `UCX_NET_DEVICES` names a device the node does not have), it falls back to
+  its `uct` BTL, which can hang when several threads send at once, as PaRSEC's
+  worker threads do. Two-rank runs then stopped for good in about one of four
+  starts, both ranks in `MPI_Send`. An MPI program without PaRSEC hangs the
+  same way with Open MPI 5.0.5. HiCMA-X now sets `OMPI_MCA_btl=^uct` when it
+  initializes MPI; `OMPI_MCA_btl` or `mpirun --mca btl` still win.
+
 ### Kinds 5, 8 and 10 refuse `--band_dense_dp 0`
 
 - With `--band_dense_dp 0` every diagonal tile is FP32. Kinds 5, 8 and 10
@@ -13,24 +23,27 @@
   `--band_dense_dp` ≥ 1 are unchanged. CTest cases
   `potrf_fp32_diag_refused_kind{5,8,10}`.
 
-### Run-time precision decisions (kind 10): pool of FP64 promotion buffers
+### Run-time precision decisions (kind 10) with `--adaptive_memory 1`
 
-- With `--adaptive_decision_runtime 1`, `--adaptive_memory 1` and GPUs, a
-  GEMM that promotes a tile stored in FP32 to FP64 needs an FP64-sized pinned
-  host buffer. It took one from `cudaMallocHost`/`hipHostMalloc` during the
-  factorization, milliseconds each on the thread that drives the GPU. The
-  buffers now come from a pool: the FP64 buffers that the conversion to FP32
-  (`convert_d2s`) would free, topped up before the GPU warmup if needed;
-  the unused ones are freed after the factorization. A promotion that finds
-  the pool empty allocates as before.
-- `--promotion_pool`: -1 (default) keeps as many buffers as the host memory
-  saved by the tiles stored in FP32, so the peak of the process, at the
-  matrix generation, does not grow, but the host memory no longer drops
-  during the factorization; 0 turns the pool off (the previous behaviour);
-  n > 0 keeps n buffers per process.
-- With `--verbose`, a `promotion_pool:` line gives the buffers held, the
-  promotions, and how many took a pool buffer; the initial parameter print
-  has a `promotion_pool=` field. CTest case `gpu_runtime_promotion_pool`.
+- The tiles stored in FP32 have FP32-sized pinned host buffers. A GPU GEMM
+  that needed one of them in FP64 allocated an FP64-sized one at once,
+  milliseconds each on the thread that drives the GPU, although most of these
+  tiles are FP32 again before they are copied back. The FP64-sized buffer is
+  now allocated only when PaRSEC copies the tile back in FP64; otherwise the
+  tile takes its FP32-sized buffer back. The Cholesky is then as fast as with
+  `--adaptive_memory 0`, the default. CTest case `gpu_runtime_admem_realloc`.
+- `--check` no longer changes the host buffers of `--adaptive_memory 1`: it
+  kept every tile FP64-sized, so it did not test the above.
+
+### Pinned host tiles on NVIDIA GPUs
+
+- Dense tiles that are allocated one by one (all tiles with
+  `--adaptive_memory 1`, the band tiles of low-rank runs on GPUs) came from
+  `cudaMallocHost`, which takes milliseconds per tile and blocks kernel
+  launches meanwhile. Tiles of 2 MiB or more are now ordinary memory pinned
+  with `cudaHostRegister`, which is cheaper and lets the launches go on. HIP
+  runs still use `hipHostMalloc`, which is already cheap, now through the same
+  function.
 
 ### Energy of the factorization
 

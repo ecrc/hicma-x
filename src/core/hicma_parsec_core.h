@@ -68,9 +68,18 @@ void hicma_parsec_core_memory_free(void *A);
 void hicma_parsec_arenas_pin_all(void);
 
 /**
+ * @brief Allocate one pinned host tile, for runs that use GPUs. CUDA: ordinary
+ * memory, then cudaHostRegister, cheaper than cudaMallocHost, which is the
+ * fallback and serves tiles below 2 MiB. HIP: hipHostMalloc. Builds without
+ * GPUs: malloc. NULL on failure. Free with hicma_parsec_host_tile_free.
+ */
+void *hicma_parsec_host_tile_alloc(size_t bytes);
+
+/**
  * @brief Release one host tile buffer with the deallocator matching its allocator.
  *
- * Tiles of one matrix can mix pinned (cudaMallocHost/hipHostMalloc: band tiles
+ * Tiles of one matrix can mix pinned (hicma_parsec_host_tile_alloc,
+ * cudaMallocHost or hipHostMalloc: band tiles
  * and regenerated check matrices when GPUs are used) and pageable
  * (malloc/calloc: off-band low-rank tiles) buffers, so the allocator is looked
  * up per pointer instead of assumed from the tile's position.
@@ -78,44 +87,10 @@ void hicma_parsec_arenas_pin_all(void);
 void hicma_parsec_host_tile_free(void *ptr, int gpus);
 
 /**
- * @brief Free host tile buffers replaced by FP64 promotions during the last
- *        factorization (their cudaFreeHost was deferred to avoid device syncs).
+ * @brief Free the FP32 host tile buffers that FP64 promotions replaced during
+ *        the last factorization (freeing them then would synchronize the device).
  */
-void hicma_parsec_host_deferred_free_flush(void);
-
-/**
- * @brief Give the pool of FP64 promotion buffers (--promotion_pool) a host
- *        tile buffer of bytes that convert_d2s replaces by one of new_bytes,
- *        instead of freeing it. The pool keeps it only while it holds less
- *        than the host memory these replacements saved so far, or when the
- *        offers still to come could no longer reach an explicit size.
- * @return 1 if the pool kept it (the caller must not free it), 0 otherwise
- */
-int hicma_parsec_promotion_pool_offer(hicma_parsec_params_t *params, void *ptr,
-                                      size_t bytes, size_t new_bytes);
-
-/**
- * @brief Tell the pool how many FP64 host buffers convert_d2s will offer this
- *        process, before its tasks run (an explicit --promotion_pool size
- *        keeps every buffer once the rest is just enough to reach it).
- */
-void hicma_parsec_promotion_pool_expect(size_t offers);
-
-/**
- * @brief Allocate the FP64-sized host buffers that the FP64 promotions of the
- *        run-time decisions take before allocating their own (--promotion_pool),
- *        beyond those convert_d2s gave; a no-op unless --adaptive_decision_runtime
- *        and --adaptive_memory run with GPUs. Called by the pre-analysis after
- *        convert_d2s and before the GPU warmup: an idle GPU between the warmup
- *        and the factorization timer makes the factorization slower.
- */
-void hicma_parsec_promotion_pool_fill(hicma_parsec_params_t *params);
-
-/**
- * @brief Free the buffers of the pool that no promotion took, and print its
- *        counts with --verbose. Called after the factorization timer stops.
- */
-void hicma_parsec_promotion_pool_drain(hicma_parsec_params_t *params);
+void hicma_parsec_host_deferred_free_flush(hicma_parsec_params_t *params_tlr);
 
 /* ============================================================================
  * Utility and debugging functions
