@@ -74,7 +74,7 @@ BODY
         }
 
         // Perform conversion based on memory management strategy
-        if( params_tlr->check || !params_tlr->adaptive_memory ) {
+        if( !params_tlr->adaptive_memory ) {
             if( params_tlr->enable_stochastic_rounding ) {
                 convert_datatype_adaptive_unary_CPU(A, descA->mb, descA->nb, descA->mb, DENSE_SP, 0, params_tlr->enable_stochastic_rounding, hicma_parsec_sr_seed(m, n), &this_task->data._f_A.data_out->original->span);
             } else {
@@ -89,13 +89,7 @@ BODY
             
             // Allocate memory based on available GPU support
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
                 new_memory = hicma_parsec_host_tile_alloc(descA->mb * size * sizeof(float));
-#endif
-
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-                hipHostMalloc((void**)&new_memory, descA->mb * size * sizeof(float), hipHostMallocDefault);
-#endif
             } else {
                 new_memory = malloc( descA->mb * size * sizeof(float) );
             }
@@ -112,9 +106,7 @@ BODY
 
             // Free previous double precision memory and attach new single precision memory
             if( params_tlr->gpus > 0 ) {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
                 hicma_parsec_host_tile_free( this_task->data._f_A.data_out->device_private, params_tlr->gpus );
-#endif
             } else {
                 free( this_task->data._f_A.data_out->device_private );
             }
@@ -156,7 +148,7 @@ hicma_parsec_convert_d2s_New(parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params_tlr) 
 {
-    if( !params_tlr->check && params_tlr->adaptive_memory ) {
+    if( params_tlr->adaptive_memory ) {
         VERBOSE_PRINT(params_tlr->rank, params_tlr->verbose, (YEL"Convert DP to SP and reallocate in SP\n"RESET));
     }
 

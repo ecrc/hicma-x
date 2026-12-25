@@ -674,7 +674,7 @@ typedef struct hicma_parsec_params_s {
     int adaptive_decision;    /**< Enable adaptive tile format decisions */
     int adaptive_decision_runtime;    /**< Enable adaptive tile format decisions during runtime */
     int decision_fill;        /**< Static decisions: raise tiles to the precision of their strongest update (fill-in) */
-    int adaptive_memory;      /**< Host memory of the dense tiles: 0=room for FP64 in every tile, allocated once; 1=FP32-sized buffers for the tiles the decisions store in FP32, reallocated when a run-time decision needs FP64 */
+    int adaptive_memory;      /**< Host memory of the dense tiles: 0=room for FP64 in every tile, allocated once; 1=FP32-sized buffers for the tiles the decisions store in FP32, replaced when a tile is written back in FP64 */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
     int lookahead;            /**< Lookahead depth */
     int trmm_window;           /**< Soft TRMM A-panel lookahead; -1 is topology-aware, 0 is unbounded */
@@ -801,7 +801,8 @@ typedef struct hicma_parsec_params_s {
     uint16_t *decisions;      /**< Precision decisions for each tile */
     uint16_t *decisions_gemm_last; /**< A*B precision of the last local GEMM for each tile */
     uint16_t *decisions_gemm_first; /**< A*B precision of the GEMM at k == 0 for each tile */
-    size_t *tile_host_bytes;  /**< adaptive_memory: bytes of each host tile buffer when not FP64-sized (0 = FP64 size from generation) */
+    size_t *tile_host_bytes;  /**< adaptive_memory: bytes of each host tile buffer when not FP64-sized (0 = room for FP64, or none until PaRSEC writes a promoted tile back) */
+    void **tile_host_sp;      /**< adaptive_memory: FP32 host buffer of each tile that a run-time decision promoted to FP64 */
     uint16_t *decisions_storage_final; /**< Final stored precision after POTRF/TRSM for each tile */
     uint16_t *decisions_send; /**< Data conversion decisions for each tile */
     uint16_t *decisionsB;      /**< Precision decisions for each tile */

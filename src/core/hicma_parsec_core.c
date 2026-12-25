@@ -289,23 +289,25 @@ static void *hicma_parsec_pinned_memory_allocate(size_t size)
     return ptr;
 }
 
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-/* cudaMallocHost holds a lock of the CUDA driver that kernel launches need,
- * for milliseconds per tile, whatever the size of the request: the GPU gets no
- * work meanwhile. Here the tile is ordinary memory, touched before the driver
+/* With CUDA: cudaMallocHost holds a lock of the driver that kernel launches
+ * need, for milliseconds per tile, whatever the size of the request: the GPU
+ * gets no work meanwhile. Here the tile is ordinary memory, touched before the driver
  * sees it, and cudaHostRegister only pins it. The tile starts on a 2 MiB
  * boundary, so that the kernel can use huge pages (few pages to pin), but
  * without MADV_HUGEPAGE: on a node with fragmented memory the kernel would
  * then stop to make huge pages, for much longer than it saves.
  * mmap rather than malloc: a freed tile goes back to the system at once. The
  * page before the tile holds the length of the mapping, for
- * hicma_parsec_host_tile_free. */
+ * hicma_parsec_host_tile_free.
+ * With HIP: hipHostMalloc, which uses huge pages itself; the way above made
+ * whole runs slower there. */
 #define HICMA_HUGE_PAGE ((size_t)2 << 20)
 
 void *hicma_parsec_host_tile_alloc(size_t bytes)
 {
     void *ptr = NULL;
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     if( bytes >= HICMA_HUGE_PAGE ) {
         const size_t page = (size_t)sysconf(_SC_PAGESIZE);
         const size_t length = page + (bytes + page - 1) / page * page;
@@ -332,9 +334,16 @@ void *hicma_parsec_host_tile_alloc(size_t bytes)
         (void)cudaGetLastError();
         return NULL;
     }
+#elif defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if( hipSuccess != hipHostMalloc(&ptr, bytes, hipHostMallocDefault) ) {
+        (void)hipGetLastError();
+        return NULL;
+    }
+#else
+    ptr = malloc(bytes);
+#endif
     return ptr;
 }
-#endif
 
 void hicma_parsec_host_tile_free(void *ptr, int gpus)
 {
@@ -880,95 +889,83 @@ int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
 }
 #endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
-/* Host buffers replaced by an FP64 promotion. Freeing pinned memory
- * (cudaFreeHost) synchronizes the whole device, so they are released after
- * the factorization instead (hicma_parsec_host_deferred_free_flush). */
-static pthread_mutex_t hicma_host_deferred_lock = PTHREAD_MUTEX_INITIALIZER;
-static void **hicma_host_deferred = NULL;
-static size_t hicma_host_deferred_count = 0, hicma_host_deferred_cap = 0;
-
-static void hicma_host_deferred_push(void *ptr)
+/* Free the FP32 host buffers that FP64 promotions replaced. Not at the
+ * promotion: freeing pinned memory synchronizes the whole device. */
+void hicma_parsec_host_deferred_free_flush(hicma_parsec_params_t *params_tlr)
 {
-    pthread_mutex_lock(&hicma_host_deferred_lock);
-    if( hicma_host_deferred_count == hicma_host_deferred_cap ) {
-        size_t cap = hicma_host_deferred_cap ? 2 * hicma_host_deferred_cap : 64;
-        void **grown = (void **)realloc(hicma_host_deferred, cap * sizeof(void *));
-        if( NULL == grown ) {
-            pthread_mutex_unlock(&hicma_host_deferred_lock);
-            hicma_parsec_host_tile_free(ptr, 1);  /* fall back to an immediate free */
-            return;
+    for( size_t i = 0; i < (size_t)params_tlr->MT * params_tlr->NT; i++ ) {
+        if( NULL != params_tlr->tile_host_sp[i] ) {
+            hicma_parsec_host_tile_free(params_tlr->tile_host_sp[i], 1);
+            params_tlr->tile_host_sp[i] = NULL;
         }
-        hicma_host_deferred = grown;
-        hicma_host_deferred_cap = cap;
     }
-    hicma_host_deferred[hicma_host_deferred_count++] = ptr;
-    pthread_mutex_unlock(&hicma_host_deferred_lock);
-}
-
-void hicma_parsec_host_deferred_free_flush(void)
-{
-    pthread_mutex_lock(&hicma_host_deferred_lock);
-    for( size_t i = 0; i < hicma_host_deferred_count; i++ ) {
-        hicma_parsec_host_tile_free(hicma_host_deferred[i], 1);
-    }
-    free(hicma_host_deferred);
-    hicma_host_deferred = NULL;
-    hicma_host_deferred_count = hicma_host_deferred_cap = 0;
-    pthread_mutex_unlock(&hicma_host_deferred_lock);
 }
 
 /* A host tile buffer of the given size: pinned when a GPU device is enabled,
  * like the tiles convert_d2s allocates; NULL on failure */
 static void *hicma_host_tile_alloc(size_t bytes)
 {
-    void *ptr = NULL;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     if( parsec_device_cuda_enabled > 0 ) {
         return hicma_parsec_host_tile_alloc(bytes);
     }
-#endif
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#elif defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( parsec_device_hip_enabled > 0 ) {
-        return (hipSuccess == hipHostMalloc(&ptr, bytes, hipHostMallocDefault)) ? ptr : NULL;
+        return hicma_parsec_host_tile_alloc(bytes);
     }
 #endif
     return malloc(bytes);
 }
 
-/* Grow the host copy of tile (m, n) to target_bytes for an FP64 promotion.
- * Only tiles that convert_d2s gave an SP-sized buffer need it: tiles still
- * in their FP64 generation buffer (tile_host_bytes == 0) are only downcast
- * in place. The host data need not be preserved: the GPU copy is the newest
- * version and is written back over it. */
-static int hicma_reallocate_tile_on_cpu(hicma_parsec_params_t *params_tlr,
-                                        parsec_data_copy_t *cpu_copy,
-                                        size_t target_bytes,
-                                        int m, int n, int k)
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+/* alloc_cb of the host copy of a promoted tile: PaRSEC calls it when it copies
+ * the tile back from the GPU and finds no host buffer */
+static void hicma_host_tile_alloc_cb(parsec_data_copy_t *cpu_copy, int device)
 {
-    void *new_cpu_ptr = NULL;
-    size_t *capacity = &params_tlr->tile_host_bytes[hicma_tile_idx(params_tlr, m, n)];
-
-    if( NULL == cpu_copy ) {
-        return 0;
+    (void)device;
+    cpu_copy->device_private = hicma_host_tile_alloc(cpu_copy->original->span);
+    if( NULL == cpu_copy->device_private ) {
+        fprintf(stderr, "Failed to allocate the FP64 host buffer (%zu bytes) of a promoted tile\n",
+                cpu_copy->original->span);
     }
-    if( 0 == *capacity || *capacity >= target_bytes ) {
-        return 0;  /* already large enough */
-    }
-
-    new_cpu_ptr = hicma_host_tile_alloc(target_bytes);
-    if( NULL == new_cpu_ptr ) {
-        fprintf(stderr, "Failed to reallocate host C tile to FP64 in GEMM runtime decision (%d, %d, %d)\n",
-                m, n, k);
-        return -1;
-    }
-
-    if( NULL != cpu_copy->device_private ) {
-        hicma_host_deferred_push(cpu_copy->device_private);
-    }
-    cpu_copy->device_private = new_cpu_ptr;
-    *capacity = 0;  /* FP64-sized again */
-    return 0;
 }
+
+/* A GPU GEMM promotes tile (m, n) to FP64. If convert_d2s gave the tile an
+ * FP32-sized host buffer, that one is too small from now on: set it aside, and
+ * leave the host copy without a buffer. The host content is not needed, the GPU
+ * copy is the newest version. Most tiles are FP32 again after their last GEMM,
+ * before anything is written back, and take their buffer back
+ * (hicma_host_tile_restore_sp). If PaRSEC writes the tile back in FP64, at an
+ * eviction or because it stays FP64, hicma_host_tile_alloc_cb allocates. */
+static void hicma_host_tile_set_aside_sp(hicma_parsec_params_t *params_tlr,
+                                         parsec_data_copy_t *cpu_copy, int m, int n)
+{
+    const size_t idx = hicma_tile_idx(params_tlr, m, n);
+
+    if( NULL == cpu_copy || 0 == params_tlr->tile_host_bytes[idx] ) {
+        return;  /* the buffer has room for FP64 */
+    }
+    params_tlr->tile_host_sp[idx] = cpu_copy->device_private;
+    params_tlr->tile_host_bytes[idx] = 0;
+    cpu_copy->device_private = NULL;
+    cpu_copy->alloc_cb = hicma_host_tile_alloc_cb;
+}
+
+/* Tile (m, n) is FP32 again: give its host copy the FP32 buffer back, unless
+ * it got an FP64 one meanwhile */
+static void hicma_host_tile_restore_sp(hicma_parsec_params_t *params_tlr,
+                                       parsec_data_copy_t *cpu_copy, size_t sp_bytes, int m, int n)
+{
+    const size_t idx = hicma_tile_idx(params_tlr, m, n);
+
+    if( NULL == cpu_copy || NULL != cpu_copy->device_private || NULL == params_tlr->tile_host_sp[idx] ) {
+        return;
+    }
+    cpu_copy->device_private = params_tlr->tile_host_sp[idx];
+    params_tlr->tile_host_sp[idx] = NULL;
+    params_tlr->tile_host_bytes[idx] = sp_bytes;
+}
+#endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
 /* Widen the FP32 tile C(m, n) to FP64 on the host, for a CPU GEMM: the CPU
  * counterpart of the FP64 promotion of the GPU GEMM. Besides converting:
@@ -1001,7 +998,7 @@ static void *hicma_cpu_promote_tile_fp64(hicma_parsec_params_t *params_tlr,
             exit(1);
         }
         HICMA_OMNICAST( omnicast_convert(OMNICAST_FP32, C, OMNICAST_FP64, C_new, count, NULL) );
-        hicma_host_deferred_push(C);
+        params_tlr->tile_host_sp[hicma_tile_idx(params_tlr, m, n)] = C;  /* freed after the factorization */
         C_copy->device_private = C_new;
         *capacity = 0;  /* FP64-sized again */
         C = C_new;
@@ -5071,7 +5068,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
         }
 
         // Reallocate memory on GPU if memory grows
-        // Reallocate memory on CPU if adaptive_memory is enabled
+        // With adaptive_memory, the host buffer follows when the tile is written back
         // Copy back data from C_use to C
         if( DENSE_DP != Cprecision ) {
             /* Always go through the device-side resize: after the k == 0
@@ -5098,14 +5095,9 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                 }
                 C = new_C;
 
-                /* Host tiles are a contiguous cudaHostRegister region unless
-                 * adaptive_memory allocated them one-by-one with cudaMallocHost. */
-                if( params_tlr->adaptive_memory ) {
-                    if( NULL != cpu_copy && cpu_copy != active_copy ) {
-                        if( 0 != hicma_reallocate_tile_on_cpu(params_tlr, cpu_copy, target_bytes, m, n, k) ) {
-                            HICMA_GPU_TIME_RETURN;
-                        }
-                    }
+                /* Without adaptive_memory every host tile has room for FP64 */
+                if( params_tlr->adaptive_memory && cpu_copy != active_copy ) {
+                    hicma_host_tile_set_aside_sp(params_tlr, cpu_copy, m, n);
                 }
             }
 
@@ -5388,6 +5380,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             this_task->data._f_C.data_out->original->span =
                 (size_t)tempmm * (size_t)tempnn * sizeof(float);
             params_tlr->decisions[idx_C] = DENSE_SP;
+            hicma_host_tile_restore_sp(params_tlr, PARSEC_DATA_GET_COPY(this_task->data._f_C.data_out->original, 0),
+                    tile_elems * sizeof(float), m, n);
         }
     }
 

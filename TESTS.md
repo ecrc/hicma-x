@@ -517,7 +517,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--band_p` | int | Row process grid on band, default 1 |
 | `--adaptive_decision` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach |
 | `--adaptive_decision_runtime` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime |
-| `--adaptive_memory` | int | Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and with --adaptive_decision_runtime a GEMM that needs such a tile in FP64 reallocates it. 1 saves host memory; with --adaptive_decision_runtime the Cholesky is faster with 0 on NVIDIA GPUs |
+| `--adaptive_memory` | int | Host memory of the dense tiles. 0 (default): every tile has room for FP64, allocated once; 1: after the precision decisions, tiles stored in FP32 get FP32-sized buffers, and one of them that a run-time decision changes to FP64 gets an FP64-sized buffer only if it is copied back to the host in FP64. 1 saves host memory; allocating the tiles one by one makes the matrix generation slower |
 | `--fp8` | int | FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP) |
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--mx_format` | string | Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: `none` (default, FP8 E4M3 scaled per tile), `mxfp8` or `nvfp4`; compute capability 10.0 and CUDA 12.9 or newer |

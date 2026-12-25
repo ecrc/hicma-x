@@ -226,10 +226,10 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_fp8_sp_nb512      1 ${P} --kind_of_problem 2 --N 4096 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
     hicma_add_test(gpu_runtime_decision  1 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
-    # Without --check, which keeps every host tile FP64-sized: the tiles the
-    # static decisions store in FP32 get FP32-sized host buffers, and the GEMMs
-    # that promote them to FP64 (19 here) allocate FP64-sized ones.
-    hicma_add_test(gpu_runtime_admem_realloc 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8
+    # The tiles the static decisions store in FP32 have FP32-sized host buffers;
+    # GEMMs promote some of them to FP64 (19 here), and they are FP32 again
+    # before they are copied back.
+    hicma_add_test(gpu_runtime_admem_realloc 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
                    --adaptive_decision 1 --adaptive_decision_runtime 1 --adaptive_memory 1)
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take

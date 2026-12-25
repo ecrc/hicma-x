@@ -67,14 +67,13 @@ void hicma_parsec_core_memory_free(void *A);
  */
 void hicma_parsec_arenas_pin_all(void);
 
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 /**
- * @brief Allocate one pinned host tile for CUDA, cheaper than cudaMallocHost:
- * ordinary memory, then cudaHostRegister. Falls back to cudaMallocHost, also
- * below 2 MiB; NULL when that fails too. Free with hicma_parsec_host_tile_free.
+ * @brief Allocate one pinned host tile, for runs that use GPUs. CUDA: ordinary
+ * memory, then cudaHostRegister, cheaper than cudaMallocHost, which is the
+ * fallback and serves tiles below 2 MiB. HIP: hipHostMalloc. Builds without
+ * GPUs: malloc. NULL on failure. Free with hicma_parsec_host_tile_free.
  */
 void *hicma_parsec_host_tile_alloc(size_t bytes);
-#endif
 
 /**
  * @brief Release one host tile buffer with the deallocator matching its allocator.
@@ -88,10 +87,10 @@ void *hicma_parsec_host_tile_alloc(size_t bytes);
 void hicma_parsec_host_tile_free(void *ptr, int gpus);
 
 /**
- * @brief Free host tile buffers replaced by FP64 promotions during the last
- *        factorization (their cudaFreeHost was deferred to avoid device syncs).
+ * @brief Free the FP32 host tile buffers that FP64 promotions replaced during
+ *        the last factorization (freeing them then would synchronize the device).
  */
-void hicma_parsec_host_deferred_free_flush(void);
+void hicma_parsec_host_deferred_free_flush(hicma_parsec_params_t *params_tlr);
 
 /* ============================================================================
  * Utility and debugging functions

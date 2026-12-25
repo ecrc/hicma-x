@@ -65,8 +65,6 @@ BODY
             this_task->data._f_D.data_out = parsec_data_copy_new(data_of_descA(m, n), 0, PARSEC_matrix_compress_FULL_ADT->opaque_dtt, PARSEC_DATA_FLAG_PARSEC_MANAGED);
         }
         if( params_tlr->gpus > 0 ) {
-
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
             // Allocate pinned host memory for GPU operations
             if( IS_ALLOCATE_DP(m, n) ) { 
                 //printf("(%d %d) Allocate in DP\n", m, n);
@@ -77,22 +75,6 @@ BODY
                 this_task->data._f_D.data_out->device_private = hicma_parsec_host_tile_alloc(descA->mb * descA->mb * sizeof(float));
                 this_task->data._f_D.data_out->original->span = descA->mb * descA->mb * sizeof(float);
             }
-#endif
-
-#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-            // Allocate pinned host memory for HIP operations
-            if( IS_ALLOCATE_DP(m, n) ) { 
-                hipHostMalloc((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(double), hipHostMallocDefault);
-                this_task->data._f_D.data_out->original->span = descA->mb * descA->mb * sizeof(double);
-            } else {
-                hipHostMalloc((void**)&this_task->data._f_D.data_out->device_private, descA->mb * descA->mb * sizeof(float), hipHostMallocDefault);
-                this_task->data._f_D.data_out->original->span = descA->mb * descA->mb * sizeof(float);
-            }
-            // hipHostMallocNumaUser
-            // https://github.com/ROCm-Developer-Tools/HIP/issues/2475
-            // https://rocm-developer-tools.github.io/HIP/group__GlobalDefs.html
-            //this_task->data._f_D.data_out->device_private = calloc(descA->mb * descA->mb, sizeof(double));
-#endif
         } 
         else {
             // Allocate regular host memory for CPU operations
