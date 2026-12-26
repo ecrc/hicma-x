@@ -19,6 +19,15 @@
   submodule). The GEMM then promotes the tile in place. Tiles that are not
   promoted keep their size, so a run that fitted in GPU memory before fits
   as before. CTest case `gpu_runtime_lowmem`.
+- With two GPUs in one process and a memory limit, such a run could end with
+  the PaRSEC message `data copies allocated by the device are still in use`
+  after a correct factor. PaRSEC had taken the GPU memory of a norm record
+  that GEMMs still referred to and left the empty copy for its data to
+  release. PaRSEC never releases the data of a `NEW` flow, which a norm
+  record is, and when the remaining GEMMs ran on the other GPU nothing gave
+  the copy its memory back either. PaRSEC now leaves such a copy its memory
+  until the last task that refers to it is done (PaRSEC change, see the
+  `dplasma` submodule).
 
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
