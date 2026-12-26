@@ -231,6 +231,17 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     # before they are copied back.
     hicma_add_test(gpu_runtime_admem_realloc 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
                    --adaptive_decision 1 --adaptive_decision_runtime 1 --adaptive_memory 1)
+    # The same matrix with PaRSEC GPU memory (75 MiB) below its size (272 MiB
+    # in FP64). A GEMM that promotes an FP32 tile to FP64 asks PaRSEC for the
+    # FP64 room when its memory is reserved; allocating it inside the GEMM
+    # aborted the run, the memory being full of copies that other tasks still
+    # refer to.
+    hicma_add_test(gpu_runtime_lowmem    1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
+                   --adaptive_decision 1 --adaptive_decision_runtime 1)
+    if(TEST gpu_runtime_lowmem)
+        set_tests_properties(gpu_runtime_lowmem PROPERTIES
+            ENVIRONMENT "PARSEC_MCA_device_cuda_memory_number_of_blocks=150;PARSEC_MCA_device_hip_memory_number_of_blocks=150")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

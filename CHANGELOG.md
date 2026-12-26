@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Run-time precision decisions (kind 10) on a GPU short of memory
+
+- A GPU GEMM that computes in FP64 promotes its FP32 tile to FP64 on the GPU.
+  It allocated the FP64 buffer inside the GEMM, where only clean copies that
+  no task refers to can be freed. When the GPU memory PaRSEC manages was
+  smaller than the matrix there were none, because the next GEMMs refer to
+  every tile that is still updated, and the run aborted in its first GEMMs
+  with `Failed to allocate FP64 dense C tile in GEMM runtime decision`. A
+  GEMM now tells PaRSEC before it starts how much room its tile needs on the
+  GPU: the FP64 size if it will promote the tile, which it works out from the
+  norm records of its operands, and the tile's present size otherwise. PaRSEC
+  makes that room when it reserves the memory of the task, where it evicts or
+  writes back other tiles and the task waits if it has to, and moves the
+  tile's GPU copy to the larger buffer (PaRSEC change, see the `dplasma`
+  submodule). The GEMM then promotes the tile in place. Tiles that are not
+  promoted keep their size, so a run that fitted in GPU memory before fits
+  as before. CTest case `gpu_runtime_lowmem`.
+- With two GPUs in one process and a memory limit, such a run could end with
+  the PaRSEC message `data copies allocated by the device are still in use`
+  after a correct factor. PaRSEC had taken the GPU memory of a norm record
+  that GEMMs still referred to and left the empty copy for its data to
+  release. PaRSEC never releases the data of a `NEW` flow, which a norm
+  record is, and when the remaining GEMMs ran on the other GPU nothing gave
+  the copy its memory back either. PaRSEC now leaves such a copy its memory
+  until the last task that refers to it is done (PaRSEC change, see the
+  `dplasma` submodule).
+
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
 - On InfiniBand nodes where Open MPI 5 does not use UCX (for example because
