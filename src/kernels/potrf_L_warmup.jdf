@@ -22,11 +22,6 @@ static inline int warmup_stage_tile(const hicma_parsec_params_t *params, int ski
     return LOW_RANK_DP != decision && LOW_RANK_SP != decision;
 }
 
-/* Size property of flow A: the bytes to reserve on the GPU for tile (m, n).
- * A name and not inline C, which PaRSEC turns into an int32_t function that
- * a tile of 2 GiB or more overflows. */
-#define warmup_tile_bytes hicma_gpu_tile_reserve_bytes(params_tlr, descA, m, n)
-
 %}
 
 /* ============================================================================
@@ -127,8 +122,7 @@ READ A <- (%{ return warmup_stage_tile(params_tlr, skip_low_rank, m, n); %}) ? A
 
 
 /* HIP (AMD GPU) implementation */
-BODY [type=HIP
-      A.size=warmup_tile_bytes]
+BODY [type=HIP]
 {     
     /* Print warmup message for the first tile if verbose mode is enabled */
     if( params_tlr->verbose && 0 == m && 0 == n) printf("Warmup HIP %d %d\n", m, n);
@@ -136,8 +130,7 @@ BODY [type=HIP
 END
 
 /* CUDA (NVIDIA GPU) implementation */
-BODY [type=CUDA
-      A.size=warmup_tile_bytes]
+BODY [type=CUDA]
 {     
     /* Print warmup message for the first tile if verbose mode is enabled */
     if(params_tlr->verbose && 0 == m && 0 == n) printf("Warmup CUDA %d %d\n", m, n);

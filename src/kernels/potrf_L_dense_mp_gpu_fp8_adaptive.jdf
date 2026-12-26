@@ -44,11 +44,16 @@ extern "C" %{
 static uint32_t undetermined_nb_tasks(struct __parsec_potrf_L_dense_mp_gpu_fp8_adaptive_internal_taskpool_s *__tp);
 static parsec_key_t my_make_key_potrf_dgemm(const parsec_taskpool_t * tp, const parsec_assignment_t * as);
 
-/* Size property of flow C of potrf_dgemm: the bytes to reserve on the GPU for
- * tile (m, n), with the room for its promotion to FP64. A name and not inline
- * C, which PaRSEC turns into an int32_t function that a tile of 2 GiB or more
- * overflows. */
-#define gemm_C_tile_bytes hicma_gpu_tile_reserve_bytes(params_tlr, descA, m, n)
+/* Size property of flow C of potrf_dgemm: the bytes this GEMM needs on the GPU
+ * for tile (m, n). The GEMM of three dense tiles decides its precision at run
+ * time and may promote C to FP64 (hicma_gemm_C_gpu_bytes); the others keep
+ * the tile's size. A name and not inline C, which PaRSEC turns into an int32_t
+ * function that a tile of 2 GiB or more overflows. */
+#define gemm_C_tile_bytes \
+    ((IS_DENSE(m, n) && IS_DENSE(m, k) && IS_DENSE(n, k)) \
+     ? hicma_gemm_C_gpu_bytes(params_tlr, descA, this_task->data._f_A_norm.data_in, \
+                              this_task->data._f_B_norm.data_in, m, n) \
+     : this_task->data._f_C.data_in->original->span)
 
 /**
  * Task Priority System:

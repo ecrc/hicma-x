@@ -204,6 +204,28 @@ int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
     return ok;
 }
 
+/* See hicma_parsec_core.h. The lookups are not counted (HICMA_NORM_META): the
+ * GEMM body reads the same records again. */
+size_t hicma_gemm_C_gpu_bytes(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA,
+                              parsec_data_copy_t *A_norm, parsec_data_copy_t *B_norm, int m, int n)
+{
+    const size_t span = descA->super.data_of(&descA->super, m, n)->span;
+    const size_t dp_bytes = (size_t)descA->mb * descA->nb * sizeof(double);
+    hicma_tile_meta_t A_meta, B_meta;
+    uint16_t decision;
+
+    if( !params_tlr->adaptive_decision_runtime || span >= dp_bytes ) {
+        return span;
+    }
+    if( !hicma_norm_meta_host_copy(A_norm, &A_meta) || !hicma_norm_meta_host_copy(B_norm, &B_meta) ) {
+        return dp_bytes;
+    }
+    /* as hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu */
+    decision = params_tlr->decisions[n * descA->lmt + m];
+    hicma_parsec_get_precision_tile(params_tlr, &decision, A_meta.norm * B_meta.norm, m, n);
+    return (DENSE_DP == decision) ? dp_bytes : span;
+}
+
 /* A_copy/B_copy: the data copies the task reads for A_norm/B_norm. */
 static void hicma_norm_meta_read(parsec_potrf_stream_workspace_t *ws,
                                  const void *A_norm, parsec_data_copy_t *A_copy, hicma_tile_meta_t *A_meta,
@@ -771,10 +793,10 @@ static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr);
 
 /* The device copy of C gets room for target_bytes (an FP64 tile), keeping
  * nothing of its content: the caller has the promoted tile in a work buffer.
- * PaRSEC reserved that room with the copy (hicma_gpu_tile_reserve_bytes), so
- * the tile normally grows in place. Allocating here is the fallback for a
- * copy made at the FP32 size; it fails when the device memory is full of
- * copies that are dirty, in use or referred to by other tasks. */
+ * PaRSEC moved the copy to a buffer with that room when it reserved the
+ * memory of the task (hicma_gemm_C_gpu_bytes), so the tile normally grows in
+ * place. Allocating here is the fallback; it fails when the device memory is
+ * full of copies that are dirty, in use or referred to by other tasks. */
 static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device,
                                         parsec_gpu_task_t *gpu_task,
                                         parsec_data_copy_t *active_copy,
